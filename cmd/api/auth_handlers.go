@@ -1167,6 +1167,7 @@ func handleSigMulti(w http.ResponseWriter, r *http.Request, users *UserStore, se
 		aerr.write(w, "sig/multi")
 		return
 	}
+	ptkTeam := perTeamKeyTeam(body.Sigs, body.PerTeamKey)
 	for _, s := range body.Sigs {
 		if s.dup {
 			continue
@@ -1196,7 +1197,13 @@ func handleSigMulti(w http.ResponseWriter, r *http.Request, users *UserStore, se
 		// so handleTeamGet can return the daemon-generated seed (the
 		// derivation of which yields the KIDs already signed into team_root
 		// — see team_box_store.go for why we can't synthesize our own).
-		if s.TeamID != "" && body.PerTeamKey != nil {
+		//
+		// The boxes belong to the one team whose link carries the new
+		// per_team_key. A subteam create posts the parent's new_subteam
+		// link alongside the subteam's subteam_head with the subteam's
+		// gen-1 boxes; filing those under the parent too replaced the
+		// members' current parent box with one that opens no parent key.
+		if s.TeamID != "" && s.TeamID == ptkTeam {
 			if err := sigchain.IngestTeamBoxes(s.TeamID, body.PerTeamKey); err != nil {
 				log.Printf("sig/multi: ingest per_team_key for team %s: %v", s.TeamID, err)
 			}

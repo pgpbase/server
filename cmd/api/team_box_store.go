@@ -133,3 +133,48 @@ func jsonToInt(v interface{}) (int, bool) {
 	}
 	return 0, false
 }
+
+// perTeamKeyTeam names the team a sig/multi POST's per_team_key block
+// belongs to: the team whose posted link signs in a per-team key of the
+// block's generation. A batch may touch more than one team (a subteam
+// create posts the parent's team.new_subteam next to the subteam's
+// team.subteam_head), and only the team that rotated owns the boxes. When
+// no link names the key, a batch touching a single team owns it. "" when
+// there is no block or no owner can be told.
+func perTeamKeyTeam(sigs []postedLink, ptk map[string]interface{}) string {
+	if ptk == nil {
+		return ""
+	}
+	gen, _ := jsonToInt(ptk["generation"])
+	only := ""
+	for _, s := range sigs {
+		if s.TeamID == "" {
+			continue
+		}
+		var inner struct {
+			Body struct {
+				Team struct {
+					PerTeamKey *struct {
+						Generation int `json:"generation"`
+					} `json:"per_team_key"`
+				} `json:"team"`
+			} `json:"body"`
+		}
+		if json.Unmarshal([]byte(s.SigInner), &inner) == nil {
+			if k := inner.Body.Team.PerTeamKey; k != nil && k.Generation == gen {
+				return s.TeamID
+			}
+		}
+		switch only {
+		case "":
+			only = s.TeamID
+		case s.TeamID:
+		default:
+			only = "-"
+		}
+	}
+	if only == "-" {
+		return ""
+	}
+	return only
+}

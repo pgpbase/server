@@ -1242,31 +1242,24 @@ func scenarioLoginChatPush(ctx context.Context, h *harness) error {
 	// app — so MaxTeamPTKGeneration's coverage from Step 18 prevents
 	// MissingReaderKeyMaskError on this code path.
 	//
-	// Write-only oracle. Until the harness ran a KBFS process per daemon
-	// this step never reached KBFS at all (`keybase simplefs` is not a CLI
-	// command; the CLI printed "No help topic" and exited 0). With a real
-	// KBFS behind alice's daemon the write now fails before any md/block
-	// RPC: alice's team loader holds a gen-1 seed item without a seed check
-	// (the api's team/get serves alice a stale gen-1 box with prevs after
-	// the rotations above; daemon log "addSecrets: received:1->1 nseeds:1
-	// nprevs:1"), and teams.AllApplicationKeys stops with "unexpected nil
-	// check item". That is an api team-key bug outside the kbfs server, so
-	// exactly that error is logged as a known wall here; team-folder
-	// read/write/removal is covered on a fresh team by probeKBFSTeamFolder.
+	// Write-only oracle; team-folder read/write/removal is covered on a
+	// fresh team by probeKBFSTeamFolder. This team has rotated and has
+	// a subteam: Step 21's subteam create posts the subteam's gen-1 boxes
+	// next to the parent's new_subteam link, and the api used to file
+	// them under the parent too, so
+	// team/get served alice a stale gen-1 parent box and her loader stopped
+	// with "unexpected nil check item" (fixed in handleSigMulti via
+	// perTeamKeyTeam).
 	teamPath := "/keybase/team/" + teamName + "/integ-team.txt"
 	teamWriteCtx, cancelTeamWrite := context.WithTimeout(ctx, 25*time.Second)
 	defer cancelTeamWrite()
 	teamPayload := "hello from integration-test team folder"
 	out, errOut, err = runCLI(teamWriteCtx, h.f.keybaseBin, h.aliceHome, strings.NewReader(teamPayload),
 		"fs", "write", teamPath)
-	switch {
-	case err != nil && strings.Contains(errOut, "unexpected nil check item"):
-		log.Printf("scenario: KNOWN WALL team-folder KBFS write %s: api serves a stale team key box (unexpected nil check item)", teamPath)
-	case err != nil:
+	if err != nil {
 		return fmt.Errorf("fs write %s: %w (stdout=%q stderr=%q)", teamPath, err, out, errOut)
-	default:
-		log.Printf("scenario: team-folder KBFS write succeeded — %s", teamPath)
 	}
+	log.Printf("scenario: team-folder KBFS write succeeded — %s", teamPath)
 
 	// Step 38: alice runs `keybase id bob` — exercises identify + user-
 	// chain audit. The daemon's Identify2 walks bob's full sigchain
