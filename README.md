@@ -10,7 +10,7 @@ pgpbase is meant as a foundation: a working, documented base that others can for
 
 ## Why
 
-The Keybase clients have always been open source (BSD-3-Clause, [github.com/keybase/client](https://github.com/keybase/client)); the server never was. The hosted service has been losing features (keybase.pub, public folder writes, the Stellar wallet, Web of Trust) and every installation depends on it. This project reimplements the server side from the clients' published protocol definitions and observed wire behaviour, so the clients keep working against infrastructure anyone can run.
+The Keybase clients have always been open source (BSD-3-Clause, [github.com/keybase/client](https://github.com/keybase/client)); the server never was. The hosted service has been losing features (keybase.pub, public folders, the Stellar wallet, Web of Trust; see [the full list since 2016](docs/keybase-removals.md)) and every installation depends on it. This project reimplements the server side from the clients' published protocol definitions and observed wire behaviour, so the clients keep working against infrastructure anyone can run.
 
 ## Quickstart
 
@@ -99,7 +99,7 @@ Checked with `make test-integration` (an unmodified daemon driven through ~540 s
 
 ## Client versions and removed features
 
-The server builds against `github.com/keybase/client/go` at the commit in `go.mod` (currently upstream master `59b24b9c83`, client 6.7.x). Upstream has removed features since the 2024 fork point of [pgpbase/client](https://github.com/pgpbase/client); the server still implements the endpoints for those that had server-side state. To bring one back in a client fork, revert these upstream commits (and their follow-ups):
+The server builds against `github.com/keybase/client/go` at the commit in `go.mod` (currently upstream master `59b24b9c83`, client 6.7.x). Upstream has removed features since the 2024 fork point of [pgpbase/client](https://github.com/pgpbase/client); the server still implements the endpoints for those that had server-side state. To bring one back in a client fork, revert these upstream commits (and their follow-ups). [docs/keybase-removals.md](docs/keybase-removals.md) lists every removal since 2016 with its source.
 
 | Feature | Removed in | Notes |
 |---|---|---|
