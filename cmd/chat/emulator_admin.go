@@ -25,9 +25,12 @@ import (
 // handler is path-scoped (/keybase-chat-attachments/...).
 func emulatorAdminHandler(broker *Broker, store *Store, gregorStore *GregorStore) http.Handler {
 	mux := http.NewServeMux()
-	// POST /gregor_item {uid, category, body}: create a server-originated
-	// in-band gregor item for uid (hex), store it for Sync and push it to
-	// the user's live connections. The api uses it for kbfs.favorites.
+	// POST /gregor_item {uid, category, body, key}: create a
+	// server-originated in-band gregor item for uid (hex), store it for Sync
+	// and push it to the user's live connections. The api uses it for
+	// kbfs.favorites and the team.* notifications. The new item replaces
+	// the user's earlier items of the category; with a key (a team ID),
+	// only those stored with the same key.
 	mux.HandleFunc("/gregor_item", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			adminError(w, http.StatusMethodNotAllowed, "POST required")
@@ -41,6 +44,7 @@ func emulatorAdminHandler(broker *Broker, store *Store, gregorStore *GregorStore
 			UID      string `json:"uid"`
 			Category string `json:"category"`
 			Body     string `json:"body"`
+			Key      string `json:"key"`
 		}
 		if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&req); err != nil {
 			adminError(w, http.StatusBadRequest, "bad JSON: "+err.Error())
@@ -64,8 +68,12 @@ func emulatorAdminHandler(broker *Broker, store *Store, gregorStore *GregorStore
 		}
 		item := gregor1.Item{Category_: gregor1.Category(req.Category), Body_: gregor1.Body(req.Body)}
 		uidHex := hex.EncodeToString(uid)
-		gregorStore.DropCategory(uidHex, item.Category_)
-		gregorStore.Add(md, item)
+		if req.Key == "" {
+			gregorStore.DropCategory(uidHex, item.Category_)
+		} else {
+			gregorStore.DropCategoryKey(uidHex, item.Category_, req.Key)
+		}
+		gregorStore.AddKeyed(md, item, req.Key)
 		n := broker.SendInBand(uidHex, gregor1.Message{Ibm_: &gregor1.InBandMessage{
 			StateUpdate_: &gregor1.StateUpdateMessage{Md_: md, Creation_: &item},
 		}})

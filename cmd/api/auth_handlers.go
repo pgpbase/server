@@ -1163,6 +1163,7 @@ func handleSigMulti(w http.ResponseWriter, r *http.Request, users *UserStore, se
 		aerr.write(w, "sig/multi")
 		return
 	}
+	notifier := newTeamNotifier(sigchain, body.Sigs)
 	if aerr := appendLinkBatch(sigchain, caller, body.Sigs); aerr != nil {
 		aerr.write(w, "sig/multi")
 		return
@@ -1354,6 +1355,10 @@ func handleSigMulti(w http.ResponseWriter, r *http.Request, users *UserStore, se
 	// state; merkle/path requests with stale `tail` will get SCMerkleUpdateRoot
 	// and the daemon will refetch.
 	bumpMerkleSeqno(r)
+	// Tell the daemons of the members before and after the change (gregor
+	// team.change / team.exit / ...; see team_notify.go). After the merkle
+	// bump, so a daemon reloading the team finds the new tail.
+	sendTeamNotifications(chatPusherFromCtx(r.Context()), notifier.plan(caller.UID, body.Sigs))
 	teams, usersN, links := sigchain.Counts()
 	log.Printf("sig/multi POST: accepted %d link(s) (totals: teams=%d users=%d links=%d)",
 		len(body.Sigs), teams, usersN, links)

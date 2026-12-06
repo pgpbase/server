@@ -20,6 +20,7 @@ import (
 	"math/big"
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -193,7 +194,7 @@ func accessDenied(err error) bool {
 	if strings.Contains(s, "timed out") {
 		return false
 	}
-	for _, needle := range []string{"access", "permission", "not a reader", "not a writer", "unauthorized", "not allowed"} {
+	for _, needle := range []string{"access", "permission", "not a reader", "not a writer", "not a member", "unauthorized", "not allowed"} {
 		if strings.Contains(s, needle) {
 			return true
 		}
@@ -338,8 +339,8 @@ func probeKBFSAccess(ctx context.Context, h *harness) error {
 
 // probeKBFSTeamFolder: alice makes team, adds bob as a writer; alice
 // writes, bob reads and writes back, alice reads bob's file; the folder
-// shows up in the kbfs team merkle tree; alice removes bob, writes again,
-// and bob cannot read the new file.
+// shows up in the kbfs team merkle tree; alice removes bob, bob's daemon and
+// KBFS are notified, alice writes again, and bob is refused both files.
 func probeKBFSTeamFolder(ctx context.Context, h *harness, team string) error {
 	cctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -370,12 +371,26 @@ func probeKBFSTeamFolder(ctx context.Context, h *harness, team string) error {
 	}
 	log.Printf("scenario: kbfs: team %s writer bob read and wrote the team folder", team)
 
+	// The removal reaches bob's daemon as gregor team.change + team.exit
+	// (team_notify.go): the service hints/freezes the team and KBFS drops
+	// its cached team info, so his next access reloads the team and the
+	// server refuses him.
+	bobDaemonLog := filepath.Join(h.workDir, "daemon-bob.log")
+	bobKBFSLog := filepath.Join(h.workDir, "kbfsfuse-bob.log")
+	daemonOff, kbfsOff := fileSize(bobDaemonLog), fileSize(bobKBFSLog)
 	rctx, rcancel := context.WithTimeout(ctx, 30*time.Second)
 	defer rcancel()
 	if out, errOut, err := runCLI(rctx, h.f.keybaseBin, h.aliceHome, nil,
 		"team", "remove-member", team, "--user", "bob", "-f"); err != nil {
 		return fmt.Errorf("team remove-member bob: %w (stdout=%q stderr=%q)", err, out, errOut)
 	}
+	if err := waitLogLine(ctx, bobDaemonLog, daemonOff, "team.exit unmarshaled", 20*time.Second); err != nil {
+		return fmt.Errorf("bob's daemon was not told of his removal (gregor team.exit): %w", err)
+	}
+	if err := waitLogLine(ctx, bobKBFSLog, kbfsOff, "Flushing cache for team", 20*time.Second); err != nil {
+		return fmt.Errorf("bob's KBFS did not drop its team cache after the removal: %w", err)
+	}
+	log.Printf("scenario: kbfs: bob's daemon got team.exit and his KBFS flushed its team cache")
 	afterFile, afterBody := dir+"/after-removal.txt", "bob must not read this "+team
 	if err := fsWrite(ctx, h, h.aliceHome, afterFile, afterBody); err != nil {
 		return fmt.Errorf("alice writing after removing bob: %w", err)
@@ -383,25 +398,14 @@ func probeKBFSTeamFolder(ctx context.Context, h *harness, team string) error {
 	if err := waitFSRead(ctx, h, h.aliceHome, afterFile, afterBody, 30*time.Second); err != nil {
 		return fmt.Errorf("alice reading after removing bob: %w", err)
 	}
-	// Bob's KBFS is not told he was removed (no update reaches him once
-	// the md server stops pushing this folder to him), so it keeps its old
-	// view: the new file is "file does not exist" to him rather than an
-	// access error. What matters is that he never gets its content.
-	got, err := fsRead(ctx, h, h.bobHome, afterFile)
-	switch {
-	case err == nil:
-		return fmt.Errorf("removed bob read the file written after his removal: %q", got)
-	case accessDenied(err) || strings.Contains(err.Error(), "does not exist"):
-		log.Printf("scenario: kbfs: removed bob cannot read %s: %v", afterFile, err)
-	default:
-		return fmt.Errorf("removed bob, file written after removal: unexpected error: %w", err)
+	// Notified of the removal, bob's KBFS reloads the team and is refused:
+	// both the new file and the one from before the removal fail with a
+	// membership error, not "file does not exist" and not cached content.
+	if err := expectNoRead(ctx, h, h.bobHome, afterFile, afterBody, 20*time.Second); err != nil {
+		return fmt.Errorf("removed bob, file written after removal: %w", err)
 	}
-	// The file from before the removal may still come from bob's local
-	// cache; logged, not asserted.
-	if got, err := fsRead(ctx, h, h.bobHome, aliceFile); err == nil {
-		log.Printf("scenario: kbfs: removed bob still reads pre-removal %s from his KBFS cache (%d bytes)", aliceFile, len(got))
-	} else {
-		log.Printf("scenario: kbfs: removed bob cannot read pre-removal %s: %v", aliceFile, err)
+	if err := expectNoRead(ctx, h, h.bobHome, aliceFile, aliceBody, 20*time.Second); err != nil {
+		return fmt.Errorf("removed bob, file written before removal: %w", err)
 	}
 	return nil
 }

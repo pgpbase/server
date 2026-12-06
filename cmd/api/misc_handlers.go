@@ -18,6 +18,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/keybase/client/go/protocol/keybase1"
 )
 
 // This file groups small handlers added from corpus-derived shapes — each is
@@ -1320,6 +1322,19 @@ func handleTeamGet(w http.ResponseWriter, r *http.Request, users *UserStore, ses
 	// admin from parent). Without this flag, the daemon hits
 	// unboxPerTeamSecrets(nil) → "no key box from server" even though
 	// it doesn't need the secrets for the proof walk.
+	// A private team is not readable by a non-member (a removed member
+	// included): upstream answers SCTeamReadError, which the daemon reports
+	// as "You are not a member of team ..." (teams/errors.go
+	// fixupTeamGetError) and chat/KBFS treat as a read error. Implicit
+	// admins count as members (TeamMembers); the subteam-reader load of a
+	// parent below stays allowed.
+	if !isCurrentMember && (readSubteamID == "" || readSubteamID == teamID) &&
+		len(links) > 0 && !keybase1.TeamID(teamID).IsPublic() {
+		log.Printf("team/get: team=%s caller=%s is not a member → TEAM_READ_ERROR", teamID, callerUID)
+		writeEnvelope(w, http.StatusOK, AppStatus{Code: 2623, Name: "TEAM_READ_ERROR",
+			Desc: "You are not a member of this team"}, nil)
+		return
+	}
 	subteamReaderFlag := false
 	if readSubteamID != "" && readSubteamID != teamID && !isCurrentMember {
 		log.Printf("team/get: omitting box for parent team=%s (caller=%s not a current member, read_subteam_id=%s)",

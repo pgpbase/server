@@ -4,11 +4,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -150,5 +152,50 @@ func TestGregorItemAdminEndpoint(t *testing.T) {
 	}
 	if msgs := gs.SyncSince(uid, 0); len(msgs) != 1 {
 		t.Fatalf("Sync returned %d messages, want 1", len(msgs))
+	}
+}
+
+// TestGregorItemAdminEndpointKeyed: a keyed item (a team.change for one
+// team) replaces only the earlier item with the same category and key; an
+// unkeyed item replaces the whole category.
+func TestGregorItemAdminEndpointKeyed(t *testing.T) {
+	gs := NewGregorStore()
+	srv := httptest.NewServer(http.StripPrefix("/__emulator", emulatorAdminHandler(NewBroker(), NewStore(), gs)))
+	defer srv.Close()
+	const uid = "2bd806c97f0e00af1a1fc3328fa76319"
+	post := func(category, body, key string) {
+		t.Helper()
+		b, _ := json.Marshal(map[string]string{"uid": uid, "category": category, "body": body, "key": key})
+		resp, err := http.Post(srv.URL+"/__emulator/gregor_item", "application/json", bytes.NewReader(b))
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("status %d", resp.StatusCode)
+		}
+	}
+	bodies := func() map[string]bool {
+		out := map[string]bool{}
+		for _, m := range gs.SyncSince(uid, 0) {
+			c := m.StateUpdate_.Creation_
+			out[string(c.Category_)+" "+string(c.Body_)] = true
+		}
+		return out
+	}
+	post("team.change", "a1", "teamA")
+	post("team.change", "b1", "teamB")
+	post("team.change", "a2", "teamA")
+	post("team.exit", "a", "teamA")
+	got := bodies()
+	want := map[string]bool{"team.change a2": true, "team.change b1": true, "team.exit a": true}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("items %v, want %v", got, want)
+	}
+	post("team.change", "c", "")
+	got = bodies()
+	want = map[string]bool{"team.change c": true, "team.exit a": true}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("after unkeyed item: %v, want %v", got, want)
 	}
 }

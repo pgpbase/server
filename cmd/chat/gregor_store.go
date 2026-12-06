@@ -30,6 +30,10 @@ type GregorStore struct {
 type storedGregorItem struct {
 	Md   gregor1.Metadata `json:"md"`
 	Item gregor1.Item     `json:"item"`
+	// Key is the replacement key of a server-originated item (e.g. the
+	// team ID of a team.change): a newer item with the same category and
+	// key replaces it. Empty for items the daemon created.
+	Key string `json:"key,omitempty"`
 }
 
 func NewGregorStore() *GregorStore {
@@ -40,6 +44,12 @@ func uidKey(u gregor1.UID) string { return hex.EncodeToString(u) }
 
 // Add stores (or overwrites) an item under its owning UID + msgID.
 func (s *GregorStore) Add(md gregor1.Metadata, item gregor1.Item) {
+	s.AddKeyed(md, item, "")
+}
+
+// AddKeyed is Add for a server-originated item with a replacement key (see
+// storedGregorItem.Key).
+func (s *GregorStore) AddKeyed(md gregor1.Metadata, item gregor1.Item, key string) {
 	id := hex.EncodeToString(md.MsgID_)
 	if id == "" {
 		return
@@ -52,7 +62,7 @@ func (s *GregorStore) Add(md gregor1.Metadata, item gregor1.Item) {
 		m = make(map[string]storedGregorItem)
 		s.items[uid] = m
 	}
-	m[id] = storedGregorItem{Md: md, Item: item}
+	m[id] = storedGregorItem{Md: md, Item: item, Key: key}
 }
 
 // DropCategory removes uidHex's items in category. Server-originated
@@ -63,6 +73,19 @@ func (s *GregorStore) DropCategory(uidHex string, category gregor1.Category) {
 	defer s.mu.Unlock()
 	for id, it := range s.items[uidHex] {
 		if it.Item.Category_ == category {
+			delete(s.items[uidHex], id)
+		}
+	}
+}
+
+// DropCategoryKey removes uidHex's items in category stored with key: a
+// newer per-team notification (team.change for one team) replaces the older
+// one for that team without touching the other teams'.
+func (s *GregorStore) DropCategoryKey(uidHex string, category gregor1.Category, key string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id, it := range s.items[uidHex] {
+		if it.Item.Category_ == category && it.Key == key {
 			delete(s.items[uidHex], id)
 		}
 	}

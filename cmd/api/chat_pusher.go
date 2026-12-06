@@ -94,10 +94,21 @@ func (p *ChatPusher) PushExplicitTeam(ctx context.Context, teamID, teamName stri
 // chat server's /__emulator/gregor_item (stored for Sync, pushed to live
 // connections). Errors are logged only.
 func (p *ChatPusher) PushGregorItem(ctx context.Context, uid, category, body string) {
+	p.PushKeyedGregorItem(ctx, uid, category, body, "")
+}
+
+// PushKeyedGregorItem is PushGregorItem for an item that replaces only the
+// user's earlier item of the category with the same key (a team ID for the
+// team.* notifications); with no key it replaces the whole category.
+func (p *ChatPusher) PushKeyedGregorItem(ctx context.Context, uid, category, body, key string) {
 	if p == nil {
 		return
 	}
-	buf, err := json.Marshal(map[string]string{"uid": uid, "category": category, "body": body})
+	item := map[string]string{"uid": uid, "category": category, "body": body}
+	if key != "" {
+		item["key"] = key
+	}
+	buf, err := json.Marshal(item)
 	if err != nil {
 		return
 	}
