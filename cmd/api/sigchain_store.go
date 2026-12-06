@@ -306,6 +306,9 @@ func (s *SigchainStore) TeamPrevs(teamID string) map[int]string {
 // A link whose signature is already in its chain is a retried post (libkb
 // retries key/multi and sig/multi when a response is lost) and is dropped:
 // appending it again would shift every later seqno.
+//
+// Accept does not check seqno or prev; the posting endpoints use
+// AppendOrdered (sigchain_order.go) instead.
 func (s *SigchainStore) Accept(link *SigchainLink) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -316,6 +319,11 @@ func (s *SigchainStore) Accept(link *SigchainLink) {
 	if link.Sig != "" && slices.ContainsFunc(chain, func(l *SigchainLink) bool { return l.Sig == link.Sig }) {
 		return
 	}
+	s.appendLocked(link)
+}
+
+// appendLocked files link at the end of its chain. Caller holds s.mu.
+func (s *SigchainStore) appendLocked(link *SigchainLink) {
 	s.nextID++
 	link.ID = s.nextID
 	if link.CTime == 0 {

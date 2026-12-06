@@ -59,6 +59,7 @@ func emulatorAdminMux(users *UserStore, teams *TeamStore) http.Handler {
 	mux.HandleFunc("/reset", func(w http.ResponseWriter, r *http.Request) {
 		handleEmulatorReset(w, r, users, teams)
 	})
+	mux.HandleFunc("/team_members", handleTeamMembers)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeAdminError(w, http.StatusNotFound, "unknown admin endpoint: "+r.URL.Path)
 	})
@@ -596,6 +597,62 @@ func handleSeedEndangeredTLF(w http.ResponseWriter, r *http.Request) {
 		"status":           "ok",
 		"target_device_id": req.TargetDeviceID,
 		"tlf_name":         req.TLFName,
+	})
+}
+
+// handleTeamMembers answers GET /__emulator/team_members?team_id=<id> with
+// the team's current roles as {"status":"ok","team_id":..,"roles":{"<uid>":
+// <role>}}, role numbers as keybase1.TeamRole (1=reader, 2=writer, 3=admin,
+// 4=owner, 5=bot, 6=restricted_bot), parent-team admins included as implicit
+// admins and removed members left out. ?tlf_id=<id> instead names a team
+// folder: a team-backed TLF ID is the team ID with its last two bytes
+// replaced by epoch and type (kbfs/tlf.MakeIDFromTeam), so the team whose ID
+// shares the first 14 bytes is the folder's team; no match (or more than
+// one) gives an empty team_id. The kbfs server calls this (-api-url) to
+// decide team-folder access. An unknown team has no members.
+func handleTeamMembers(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		writeAdminError(w, http.StatusMethodNotAllowed, "GET required")
+		return
+	}
+	q := r.URL.Query()
+	teamID := strings.ToLower(strings.TrimSpace(q.Get("team_id")))
+	tlfID := strings.ToLower(strings.TrimSpace(q.Get("tlf_id")))
+	if (teamID == "") == (tlfID == "") {
+		writeAdminError(w, http.StatusBadRequest, "exactly one of team_id, tlf_id required")
+		return
+	}
+	sc := activeSigchain.Load()
+	if tlfID != "" {
+		if len(tlfID) != 32 {
+			writeAdminError(w, http.StatusBadRequest, "tlf_id must be 32 hex digits")
+			return
+		}
+		if sc != nil {
+			ids, _ := sc.TeamChainTails()
+			for _, id := range ids {
+				if id = strings.ToLower(id); len(id) == 32 && id[:28] == tlfID[:28] {
+					if teamID != "" {
+						teamID = "" // ambiguous: grant nothing
+						break
+					}
+					teamID = id
+				}
+			}
+		}
+	}
+	roles := map[string]int{}
+	if sc != nil && teamID != "" {
+		for uid, role := range teamMemberRoles(sc, teamID, map[string]bool{}) {
+			if role != 0 {
+				roles[uid] = role
+			}
+		}
+	}
+	writeAdminJSON(w, http.StatusOK, map[string]interface{}{
+		"status":  "ok",
+		"team_id": teamID,
+		"roles":   roles,
 	})
 }
 

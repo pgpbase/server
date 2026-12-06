@@ -508,8 +508,9 @@ func handleFollow(w http.ResponseWriter, r *http.Request, users *UserStore, sess
 		return
 	}
 	callerUID := ""
-	if u, exists := users.ByUsername(username); exists {
-		callerUID = u.UID
+	caller, exists := users.ByUsername(username)
+	if exists {
+		callerUID = caller.UID
 	}
 	_ = r.ParseForm()
 	sig := r.FormValue("sig")
@@ -528,14 +529,17 @@ func handleFollow(w http.ResponseWriter, r *http.Request, users *UserStore, sess
 	// "cannot read signature version from server" → MerkleCheckPostedUserSig
 	// fails "sigchain link not found at seqno N" despite the successful POST.
 	linkVersion := parseSigInnerVersion(sigInner)
-	sigchain.Accept(&SigchainLink{
+	if aerr := appendUnverifiedLink(sigchain, caller, &SigchainLink{
 		Type:       linkType,
 		Sig:        sig,
 		SigningKID: signingKID,
 		SigInner:   sigInner,
 		UID:        callerUID,
 		Version:    linkVersion,
-	})
+	}); aerr != nil {
+		aerr.write(w, "follow")
+		return
+	}
 	// Track the relationship so user/list_followers_for_display can answer
 	// queries against the target. The sigchain link is the source of truth
 	// for follow-graph audits; this in-memory index is for fast read.
@@ -596,8 +600,9 @@ func handleSigPost(w http.ResponseWriter, r *http.Request, users *UserStore, ses
 		return
 	}
 	callerUID := ""
-	if u, exists := users.ByUsername(username); exists {
-		callerUID = u.UID
+	caller, exists := users.ByUsername(username)
+	if exists {
+		callerUID = caller.UID
 	}
 	_ = r.ParseForm()
 	sig := r.FormValue("sig")
@@ -608,14 +613,17 @@ func handleSigPost(w http.ResponseWriter, r *http.Request, users *UserStore, ses
 	sigIDShort := r.FormValue("sig_id_short")
 
 	linkVersion := parseSigInnerVersion(sigInner)
-	sigchain.Accept(&SigchainLink{
+	if aerr := appendUnverifiedLink(sigchain, caller, &SigchainLink{
 		Type:       linkType,
 		Sig:        sig,
 		SigningKID: signingKID,
 		SigInner:   sigInner,
 		UID:        callerUID,
 		Version:    linkVersion,
-	})
+	}); aerr != nil {
+		aerr.write(w, "sig/post")
+		return
+	}
 	// Same merkle-seqno bump as handleFollow: the daemon's
 	// MerkleCheckPostedUserSig runs immediately after this POST and walks
 	// the new tail [seqno, linkID]; without the bump the leaf still
@@ -696,13 +704,17 @@ func handleKeyAdd(w http.ResponseWriter, r *http.Request, users *UserStore, sess
 	publicKey := r.FormValue("public_key")
 	eldestKID := r.FormValue("eldest_kid")
 
-	sigchain.Accept(&SigchainLink{
+	caller, _ := users.ByUID(sess.UID)
+	if aerr := appendUnverifiedLink(sigchain, caller, &SigchainLink{
 		Type:       linkType,
 		Sig:        sig,
 		SigningKID: kid,
 		SigInner:   sigInner,
 		UID:        sess.UID,
-	})
+	}); aerr != nil {
+		aerr.write(w, "key/add")
+		return
+	}
 
 	// Persist the armored (passphrase-encrypted) private key the keygen flow
 	// uploads, so the later "sign with your existing key" flows (proofs,

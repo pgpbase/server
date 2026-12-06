@@ -1152,6 +1152,10 @@ func handleSigMulti(w http.ResponseWriter, r *http.Request, users *UserStore, se
 		aerr.write(w, "sig/multi")
 		return
 	}
+	if aerr := appendLinkBatch(sigchain, caller, body.Sigs); aerr != nil {
+		aerr.write(w, "sig/multi")
+		return
+	}
 	for _, s := range body.Sigs {
 		if s.dup {
 			continue
@@ -1160,16 +1164,6 @@ func handleSigMulti(w http.ResponseWriter, r *http.Request, users *UserStore, se
 		if s.TeamID == "" {
 			uid = caller.UID
 		}
-		sigchain.Accept(&SigchainLink{
-			Type:       s.Type,
-			SeqType:    s.SeqType,
-			Sig:        s.Sig,
-			SigningKID: s.SigningKID,
-			SigInner:   s.SigInner,
-			TeamID:     s.TeamID,
-			UID:        uid,
-			Version:    s.Version,
-		})
 		// User-side device-key delegations (sibkey, subkey, eldest) embed a
 		// body.device block describing the newly-paired device. Register it
 		// in UserStore so subsequent me/user_lookup responses include the
@@ -2111,21 +2105,15 @@ func handleKeyMulti(w http.ResponseWriter, r *http.Request, users *UserStore, se
 		aerr.write(w, "key/multi")
 		return
 	}
+	if aerr := appendLinkBatch(sigchain, caller, body.Sigs); aerr != nil {
+		aerr.write(w, "key/multi")
+		return
+	}
 	accepted := 0
 	for _, s := range body.Sigs {
 		if s.dup {
 			continue
 		}
-		uid := caller.UID
-		sigchain.Accept(&SigchainLink{
-			Type:       s.Type,
-			SeqType:    s.SeqType,
-			Sig:        s.Sig,
-			SigningKID: s.SigningKID,
-			SigInner:   s.SigInner,
-			UID:        uid,
-			Version:    s.Version,
-		})
 		// Same device-registration hook as handleSigMulti: key/multi is the
 		// daemon's batched-delegation endpoint for sibkey/subkey/eldest, and
 		// where RevokeEngine posts revoke links.

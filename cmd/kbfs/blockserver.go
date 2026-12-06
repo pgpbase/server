@@ -14,18 +14,51 @@ import (
 
 // blockServer implements the generated keybase1.BlockInterface against an
 // in-memory Store. Per-connection handlers require a verified session
-// (requireAuth); there are no per-folder ACLs. Quota uses a
-// fixed generous limit (never enforced) but reports real live-block usage.
+// (requireAuth); with -api-url every folder-scoped call is also checked
+// against the folder's members as the md server knows them (acl.go): reads
+// need a reader (anyone for a public folder), everything that adds, moves
+// or drops a reference needs a writer. Quota uses a fixed generous limit
+// (never enforced) but reports real live-block usage.
 type blockServer struct {
 	store *Store
 	auth  *authSession // per connection; nil in unit tests (auth accepted)
+	acl   *folderACL   // shared with the md server; nil without -api-url (no checks)
+}
+
+func (b *blockServer) callerUID() keybase1.UID {
+	if b.auth == nil {
+		return ""
+	}
+	return b.auth.authenticatedUID()
+}
+
+func (b *blockServer) checkRead(folder string) error {
+	if b.acl == nil {
+		return nil
+	}
+	if err := b.acl.canRead(folder, b.callerUID()); err != nil {
+		log.Printf("kbfs: %v", err)
+		return kbfsblock.ServerErrorNoPermission{Msg: err.Error()}
+	}
+	return nil
+}
+
+func (b *blockServer) checkWrite(folder string) error {
+	if b.acl == nil {
+		return nil
+	}
+	if err := b.acl.canWrite(folder, b.callerUID()); err != nil {
+		log.Printf("kbfs: %v", err)
+		return kbfsblock.ServerErrorNoPermission{Msg: err.Error()}
+	}
+	return nil
 }
 
 func newBlockServer(s *Store) *blockServer { return &blockServer{store: s} }
 
 // newBlockServerForConn is the per-connection handler with real session auth.
-func newBlockServerForConn(s *Store, apiURL string) *blockServer {
-	return &blockServer{store: s, auth: newAuthSession(kbfsblock.ServerTokenServer, kbfsblock.ServerTokenExpireIn, apiURL)}
+func newBlockServerForConn(s *Store, apiURL string, acl *folderACL) *blockServer {
+	return &blockServer{store: s, auth: newAuthSession(kbfsblock.ServerTokenServer, kbfsblock.ServerTokenExpireIn, apiURL), acl: acl}
 }
 
 // Auth handshake: real random challenge + verified auth token (auth.go).
@@ -48,6 +81,9 @@ func (b *blockServer) AuthenticateSession(_ context.Context, signature string) e
 // Block storage methods.
 
 func (b *blockServer) PutBlock(_ context.Context, arg keybase1.PutBlockArg) error {
+	if err := b.checkWrite(arg.Folder); err != nil {
+		return err
+	}
 	if err := b.store.Put(arg.Folder, arg.Bid, arg.BlockKey, keybase1.BlockRefNonce{}, arg.Buf); err != nil {
 		return err
 	}
@@ -56,10 +92,16 @@ func (b *blockServer) PutBlock(_ context.Context, arg keybase1.PutBlockArg) erro
 }
 
 func (b *blockServer) PutBlockAgain(_ context.Context, arg keybase1.PutBlockAgainArg) error {
+	if err := b.checkWrite(arg.Folder); err != nil {
+		return err
+	}
 	return b.store.Put(arg.Folder, arg.Ref.Bid, arg.BlockKey, arg.Ref.Nonce, arg.Buf)
 }
 
 func (b *blockServer) GetBlock(_ context.Context, arg keybase1.GetBlockArg) (keybase1.GetBlockRes, error) {
+	if err := b.checkRead(arg.Folder); err != nil {
+		return keybase1.GetBlockRes{}, err
+	}
 	res, ok, err := b.store.Get(arg.Folder, arg.Bid)
 	if err != nil {
 		return keybase1.GetBlockRes{}, err
@@ -75,6 +117,9 @@ func (b *blockServer) GetBlock(_ context.Context, arg keybase1.GetBlockArg) (key
 }
 
 func (b *blockServer) GetBlockSizes(_ context.Context, arg keybase1.GetBlockSizesArg) (keybase1.GetBlockSizesRes, error) {
+	if err := b.checkRead(arg.Folder); err != nil {
+		return keybase1.GetBlockSizesRes{}, err
+	}
 	sizes, statuses := b.store.Sizes(arg.Folder, arg.Bids)
 	return keybase1.GetBlockSizesRes{Sizes: sizes, Statuses: statuses}, nil
 }
@@ -82,15 +127,24 @@ func (b *blockServer) GetBlockSizes(_ context.Context, arg keybase1.GetBlockSize
 // Reference management.
 
 func (b *blockServer) AddReference(_ context.Context, arg keybase1.AddReferenceArg) error {
+	if err := b.checkWrite(arg.Folder); err != nil {
+		return err
+	}
 	return b.store.AddRef(arg.Folder, arg.Ref)
 }
 
 func (b *blockServer) DelReference(_ context.Context, arg keybase1.DelReferenceArg) error {
+	if err := b.checkWrite(arg.Folder); err != nil {
+		return err
+	}
 	b.store.DelRef(arg.Folder, arg.Ref)
 	return nil
 }
 
 func (b *blockServer) ArchiveReference(_ context.Context, arg keybase1.ArchiveReferenceArg) ([]keybase1.BlockReference, error) {
+	if err := b.checkWrite(arg.Folder); err != nil {
+		return nil, err
+	}
 	for _, ref := range arg.Refs {
 		b.store.ArchiveRef(arg.Folder, ref)
 	}
@@ -98,6 +152,9 @@ func (b *blockServer) ArchiveReference(_ context.Context, arg keybase1.ArchiveRe
 }
 
 func (b *blockServer) DelReferenceWithCount(_ context.Context, arg keybase1.DelReferenceWithCountArg) (keybase1.DowngradeReferenceRes, error) {
+	if err := b.checkWrite(arg.Folder); err != nil {
+		return keybase1.DowngradeReferenceRes{}, err
+	}
 	completed := make([]keybase1.BlockReferenceCount, 0, len(arg.Refs))
 	for _, ref := range arg.Refs {
 		live := b.store.DelRef(arg.Folder, ref)
@@ -107,6 +164,9 @@ func (b *blockServer) DelReferenceWithCount(_ context.Context, arg keybase1.DelR
 }
 
 func (b *blockServer) ArchiveReferenceWithCount(_ context.Context, arg keybase1.ArchiveReferenceWithCountArg) (keybase1.DowngradeReferenceRes, error) {
+	if err := b.checkWrite(arg.Folder); err != nil {
+		return keybase1.DowngradeReferenceRes{}, err
+	}
 	completed := make([]keybase1.BlockReferenceCount, 0, len(arg.Refs))
 	for _, ref := range arg.Refs {
 		b.store.ArchiveRef(arg.Folder, ref)
@@ -116,6 +176,9 @@ func (b *blockServer) ArchiveReferenceWithCount(_ context.Context, arg keybase1.
 }
 
 func (b *blockServer) GetReferenceCount(_ context.Context, arg keybase1.GetReferenceCountArg) (keybase1.ReferenceCountRes, error) {
+	if err := b.checkRead(arg.Folder); err != nil {
+		return keybase1.ReferenceCountRes{}, err
+	}
 	// Report the live (or archived, per arg.Status) reference count from the
 	// backing store rather than a fixed sentinel, so a daemon that audits or
 	// garbage-collects block references sees real counts — including 0 once a

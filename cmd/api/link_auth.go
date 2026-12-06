@@ -170,6 +170,9 @@ type postedLink struct {
 	// (libkb retries key/multi and sig/multi when a response is lost). It
 	// is acknowledged without being stored again or re-running side effects.
 	dup bool
+	// pos is the link's seqno, prev and link ID, read from the signed
+	// payload; AppendOrdered checks it against the chain.
+	pos *linkPosition
 }
 
 // linkInner is the part of a link body the authorization checks read.
@@ -243,7 +246,10 @@ func outerLinkCurr(outer []byte) ([]byte, bool) {
 //   - the signer is an active key of the caller or a sibkey/eldest
 //     delegated earlier in the same batch; an eldest link is accepted only
 //     self-signed, on a self-chain user that has no eldest yet (signup);
-//   - team links pass authorizeTeamLink.
+//   - team links pass authorizeTeamLink;
+//   - the link's seqno and prev are readable (the handler then appends the
+//     batch with SigchainStore.AppendOrdered, which checks them against the
+//     chain atomically).
 //
 // allowTeam is false for key/multi, whose entries are user links only.
 func authorizeLinkBatch(r *http.Request, users *UserStore, sessions *Sessions, sigchain *SigchainStore, links []postedLink, allowTeam bool) (*User, *linkAuthError) {
@@ -289,6 +295,11 @@ func authorizeLinkBatch(r *http.Request, users *UserStore, sessions *Sessions, s
 				return nil, linkErr(SCKeyBadSig, "KEY_BAD_SIG", "link %d: sig_inner does not match the signed outer link", i)
 			}
 		}
+		pos, err := linkPositionFromPayload(payload, s.SigInner)
+		if err != nil {
+			return nil, linkErr(SCKeyBadSig, "KEY_BAD_SIG", "link %d: %v", i, err)
+		}
+		s.pos = pos
 		var in linkInner
 		if err := json.Unmarshal([]byte(s.SigInner), &in); err != nil {
 			return nil, linkErr(SCInputError, "INPUT_ERROR", "link %d: bad link body", i)

@@ -6,6 +6,7 @@ package main
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log"
 	"time"
@@ -49,6 +50,39 @@ type mdServer struct {
 	broker *MDBroker    // shared push broker; nil in unit tests / non-push contexts
 	subID  int          // this connection's broker subscriber id (0 when broker is nil)
 	auth   *authSession // per connection; nil in unit tests (auth accepted)
+	acl    *folderACL   // per-folder access checks; nil without -api-url (none)
+}
+
+// callerUID is the connection's authenticated uid, "" before authentication.
+func (m *mdServer) callerUID() keybase1.UID {
+	if m.auth == nil {
+		return ""
+	}
+	return m.auth.authenticatedUID()
+}
+
+// checkRead refuses a caller who may not read folderID (acl.go).
+func (m *mdServer) checkRead(folderID string) error {
+	if m.acl == nil {
+		return nil
+	}
+	if err := m.acl.canRead(folderID, m.callerUID()); err != nil {
+		log.Printf("md: %v", err)
+		return kbfsmd.ServerErrorUnauthorized{Err: err}
+	}
+	return nil
+}
+
+// checkWrite refuses a caller who may not write folderID (acl.go).
+func (m *mdServer) checkWrite(folderID string) error {
+	if m.acl == nil {
+		return nil
+	}
+	if err := m.acl.canWrite(folderID, m.callerUID()); err != nil {
+		log.Printf("md: %v", err)
+		return kbfsmd.ServerErrorWriteAccess{}
+	}
+	return nil
 }
 
 func newMDServer(s *MDStore, k *KeyHalfStore) *mdServer {
@@ -109,6 +143,24 @@ func (m *mdServer) PutMetadata(_ context.Context, arg keybase1.PutMetadataArg) e
 	// Decode the real TLF ID from the signed MD block so put/get cohere on the
 	// same key (real KBFS validates much more; we just deserialize).
 	folderID := m.mdFolderID(arg)
+	if m.acl != nil {
+		rmds, err := m.acl.decodeMD(arg.MdBlock)
+		if err != nil {
+			return kbfsmd.ServerErrorBadRequest{Reason: "undecodable MD: " + err.Error()}
+		}
+		var kid keybase1.KID
+		if m.auth != nil {
+			kid = m.auth.authenticatedKID()
+		}
+		if err := m.acl.canPut(folderID, m.callerUID(), kid, rmds, arg.WriterKeyBundle, arg.ReaderKeyBundle); err != nil {
+			log.Printf("md: PutMetadata folder=%s refused: %v", folderID, err)
+			var bad errBadMD
+			if errors.As(err, &bad) {
+				return kbfsmd.ServerErrorBadRequest{Reason: bad.reason}
+			}
+			return kbfsmd.ServerErrorWriteAccess{}
+		}
+	}
 	m.store.Put(folderID, arg.MdBlock, arg.WriterKeyBundle, arg.ReaderKeyBundle)
 	m.storeBundles(folderID, arg.WriterKeyBundle, arg.ReaderKeyBundle)
 	rev := len(m.store.Range(folderID, 1, 0))
@@ -123,7 +175,17 @@ func (m *mdServer) PutMetadata(_ context.Context, arg keybase1.PutMetadataArg) e
 
 func (m *mdServer) GetMetadata(_ context.Context, arg keybase1.GetMetadataArg) (keybase1.MetadataResponse, error) {
 	if arg.FolderID == "" && len(arg.FolderHandle) > 0 {
+		if m.acl != nil {
+			if err := m.acl.canReadHandle(arg.FolderHandle, m.callerUID()); err != nil {
+				log.Printf("md: getMetadata by handle: %v", err)
+				return keybase1.MetadataResponse{}, kbfsmd.ServerErrorUnauthorized{Err: err}
+			}
+		}
 		id, err := m.store.FolderIDForHandle(arg.FolderHandle, func() (string, error) {
+			if m.acl != nil && m.callerUID() == "" {
+				// Only a signed-in reader may create a folder.
+				return "", kbfsmd.ServerErrorUnauthorized{}
+			}
 			return newTLFIDForHandle(m.codec, arg.FolderHandle)
 		})
 		if err != nil {
@@ -131,11 +193,17 @@ func (m *mdServer) GetMetadata(_ context.Context, arg keybase1.GetMetadataArg) (
 		}
 		arg.FolderID = id
 	}
+	if err := m.checkRead(arg.FolderID); err != nil {
+		return keybase1.MetadataResponse{}, err
+	}
 	blocks := m.store.Range(arg.FolderID, arg.StartRevision, arg.StopRevision)
 	return keybase1.MetadataResponse{FolderID: arg.FolderID, MdBlocks: blocks}, nil
 }
 
 func (m *mdServer) GetMetadataByTimestamp(_ context.Context, arg keybase1.GetMetadataByTimestampArg) (keybase1.MDBlock, error) {
+	if err := m.checkRead(arg.FolderID); err != nil {
+		return keybase1.MDBlock{}, err
+	}
 	blocks := m.store.Range(arg.FolderID, 1, 0)
 	if len(blocks) == 0 {
 		return keybase1.MDBlock{}, nil
@@ -154,6 +222,9 @@ func (m *mdServer) GetMetadataByTimestamp(_ context.Context, arg keybase1.GetMet
 // Subscriptions / branches.
 
 func (m *mdServer) RegisterForUpdates(_ context.Context, arg keybase1.RegisterForUpdatesArg) error {
+	if err := m.checkRead(arg.FolderID); err != nil {
+		return err
+	}
 	// Subscribe this connection so a later PutMetadata for the folder pushes a
 	// MetadataUpdate back over the same bidirectional RPC connection.
 	if m.broker != nil {
@@ -164,6 +235,9 @@ func (m *mdServer) RegisterForUpdates(_ context.Context, arg keybase1.RegisterFo
 }
 
 func (m *mdServer) PruneBranch(_ context.Context, arg keybase1.PruneBranchArg) error {
+	if err := m.checkWrite(arg.FolderID); err != nil {
+		return err
+	}
 	log.Printf("md: PruneBranch folder=%s branch=%s (emulator: no-op)", arg.FolderID, arg.BranchID)
 	return nil
 }
@@ -224,11 +298,17 @@ func (m *mdServer) DeleteKey(_ context.Context, arg keybase1.DeleteKeyArg) error
 // Truncate-lock pair (KBFS uses this to coordinate history-truncating ops).
 
 func (m *mdServer) TruncateLock(_ context.Context, folderID string) (bool, error) {
+	if err := m.checkWrite(folderID); err != nil {
+		return false, err
+	}
 	// Reuse the folder lock as a coarse stand-in; LockID 1 is "the truncate lock".
 	return m.store.Lock(folderID, 1), nil
 }
 
 func (m *mdServer) TruncateUnlock(_ context.Context, folderID string) (bool, error) {
+	if err := m.checkWrite(folderID); err != nil {
+		return false, err
+	}
 	m.store.Unlock(folderID, 1)
 	return true, nil
 }
@@ -236,6 +316,9 @@ func (m *mdServer) TruncateUnlock(_ context.Context, folderID string) (bool, err
 // Folder handles.
 
 func (m *mdServer) GetFolderHandle(_ context.Context, arg keybase1.GetFolderHandleArg) ([]byte, error) {
+	if err := m.checkRead(arg.FolderID); err != nil {
+		return nil, err
+	}
 	h := m.store.Handle(arg.FolderID)
 	if h == nil {
 		// Emulator stub: synthesize a trivial handle if the caller hasn't set one.
@@ -254,6 +337,9 @@ func (m *mdServer) GetLatestFolderHandle(_ context.Context, folderID string) ([]
 }
 
 func (m *mdServer) GetKeyBundles(_ context.Context, arg keybase1.GetKeyBundlesArg) (keybase1.KeyBundleResponse, error) {
+	if err := m.checkRead(arg.FolderID); err != nil {
+		return keybase1.KeyBundleResponse{}, err
+	}
 	if arg.WriterBundleID == "" && arg.ReaderBundleID == "" {
 		// No IDs (old callers/tests): the folder's latest bundles.
 		return m.store.KeyBundle(arg.FolderID), nil
@@ -293,6 +379,9 @@ func (m *mdServer) Ping2(_ context.Context) (keybase1.PingResponse, error) {
 // Folder-level locks.
 
 func (m *mdServer) Lock(_ context.Context, arg keybase1.LockArg) error {
+	if err := m.checkWrite(arg.FolderID); err != nil {
+		return err
+	}
 	if !m.store.Lock(arg.FolderID, arg.LockID) {
 		// Real KBFS returns an MDServerErrorLockConflict here.
 		log.Printf("md: Lock folder=%s contended", arg.FolderID)
@@ -301,11 +390,17 @@ func (m *mdServer) Lock(_ context.Context, arg keybase1.LockArg) error {
 }
 
 func (m *mdServer) ReleaseLock(_ context.Context, arg keybase1.ReleaseLockArg) error {
+	if err := m.checkWrite(arg.FolderID); err != nil {
+		return err
+	}
 	m.store.Unlock(arg.FolderID, arg.LockID)
 	return nil
 }
 
 func (m *mdServer) StartImplicitTeamMigration(_ context.Context, folderID string) error {
+	if err := m.checkWrite(folderID); err != nil {
+		return err
+	}
 	log.Printf("md: StartImplicitTeamMigration folder=%s (emulator: no-op)", folderID)
 	return nil
 }

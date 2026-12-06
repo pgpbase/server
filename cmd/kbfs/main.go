@@ -138,9 +138,27 @@ func main() {
 		}()
 	}
 
+	// Per-folder access checks (acl.go) need team roles from the api, so
+	// they are on exactly when -api-url is set. Without it (dev, unit
+	// tests) any authenticated connection may read and write any folder.
+	var acl *folderACL
+	var anon map[string]bool
+	if cfg.apiURL != "" {
+		teams, err := newAPITeamRoles(cfg.apiURL, cfg.apiCA)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "kbfs: -api-ca:", err)
+			os.Exit(2)
+		}
+		acl = newFolderACL(mdStore, teams)
+		anon = anonReadMethods
+		log.Printf("kbfs: per-folder access checks on (team roles from %s)", cfg.apiURL)
+	} else {
+		log.Printf("kbfs: no -api-url: per-folder access checks are OFF; any authenticated user may read and write any folder")
+	}
+
 	newBlockProto := func() rpc.Protocol {
-		h := newBlockServerForConn(blockStore, cfg.apiURL)
-		return requireAuth(keybase1.BlockProtocol(h), h.auth)
+		h := newBlockServerForConn(blockStore, cfg.apiURL, acl)
+		return requireAuth(keybase1.BlockProtocol(h), h.auth, anon)
 	}
 	mdBroker := NewMDBroker()
 
@@ -152,7 +170,7 @@ func main() {
 		errs <- runListener(ctx, "block", cfg.blockAddr, tlsCfg, newBlockProto, logFactory)
 	}()
 	go func() {
-		errs <- runMDListener(ctx, cfg.mdAddr, tlsCfg, mdStore, keyHalfStore, mdBroker, cfg.apiURL, logFactory)
+		errs <- runMDListener(ctx, cfg.mdAddr, tlsCfg, mdStore, keyHalfStore, mdBroker, cfg.apiURL, acl, anon, logFactory)
 	}()
 	log.Fatalf("kbfs: listener exited: %v", <-errs)
 }
@@ -161,7 +179,7 @@ func main() {
 // push: each connection gets an outgoing MetadataUpdate client registered with
 // the broker, so PutMetadata can call back daemons that RegisterForUpdates.
 // (Block serving uses the shared runListener/serve path.)
-func runMDListener(_ context.Context, addr string, tlsCfg *tls.Config, mdStore *MDStore, keyHalfStore *KeyHalfStore, broker *MDBroker, apiURL string, lf rpc.LogFactory) error {
+func runMDListener(_ context.Context, addr string, tlsCfg *tls.Config, mdStore *MDStore, keyHalfStore *KeyHalfStore, broker *MDBroker, apiURL string, acl *folderACL, anon map[string]bool, lf rpc.LogFactory) error {
 	var ln net.Listener
 	var err error
 	scheme := "tls"
@@ -181,11 +199,11 @@ func runMDListener(_ context.Context, addr string, tlsCfg *tls.Config, mdStore *
 		if err != nil {
 			return fmt.Errorf("md: accept: %w", err)
 		}
-		go serveMD(conn, mdStore, keyHalfStore, broker, apiURL, lf)
+		go serveMD(conn, mdStore, keyHalfStore, broker, apiURL, acl, anon, lf)
 	}
 }
 
-func serveMD(conn net.Conn, mdStore *MDStore, keyHalfStore *KeyHalfStore, broker *MDBroker, apiURL string, lf rpc.LogFactory) {
+func serveMD(conn net.Conn, mdStore *MDStore, keyHalfStore *KeyHalfStore, broker *MDBroker, apiURL string, acl *folderACL, anon map[string]bool, lf rpc.LogFactory) {
 	log.Printf("kbfs/md: new connection from %s", conn.RemoteAddr())
 	xp := rpc.NewTransport(conn, lf, nil, nil, rpc.DefaultMaxFrameLength)
 	srv := rpc.NewServer(xp, nil)
@@ -197,7 +215,8 @@ func serveMD(conn net.Conn, mdStore *MDStore, keyHalfStore *KeyHalfStore, broker
 	defer broker.Unregister(subID)
 	handler := newMDServerWithBroker(mdStore, keyHalfStore, broker, subID)
 	handler.auth = newAuthSession(kbfsmd.ServerTokenServer, kbfsmd.ServerTokenExpireIn, apiURL)
-	if err := srv.Register(requireAuth(keybase1.MetadataProtocol(handler), handler.auth)); err != nil {
+	handler.acl = acl
+	if err := srv.Register(requireAuth(keybase1.MetadataProtocol(handler), handler.auth, anon)); err != nil {
 		log.Printf("md/register: %v", err)
 		_ = conn.Close()
 		return

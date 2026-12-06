@@ -39,13 +39,13 @@ The upstream client expects them on different ports (it dials `bserver.*` and `m
 
 | Method group | Behavior |
 |---|---|
-| `getSessionChallenge`, `authenticateSession` | Stubbed — every session accepted |
-| `putBlock`, `putBlockAgain` | Stores into in-memory map keyed by `(folder, blockHash)` |
-| `getBlock` | Returns stored payload + size + status (LIVE if any live refs, else ARCHIVED) |
+| `getSessionChallenge`, `authenticateSession` | Single-use challenge; the token is verified with upstream `auth.VerifyToken` and, with `-api-url`, its KID must be one of the user's active keys |
+| `putBlock`, `putBlockAgain` | Stores block contents in the configured blob store (memory, fs or S3), keyed by `(folder, blockHash)`; folder writers only |
+| `getBlock` | Returns stored payload + size + status (LIVE if any live refs, else ARCHIVED); folder readers only |
 | `getBlockSizes` | Batch size/status lookup |
 | `addReference`, `delReference`, `archiveReference` | Live/archived ref tracking by nonce |
 | `delReferenceWithCount`, `archiveReferenceWithCount` | Same with `liveCount` returned |
-| `getReferenceCount` | Stubbed: always `liveCount: 1` |
+| `getReferenceCount` | Live or archived count from the store |
 | `getUserQuotaInfo` family | Generous defaults (1 TiB user, 1 GiB git) |
 | `blockPing` | Empty success |
 
@@ -53,13 +53,15 @@ The upstream client expects them on different ports (it dials `bserver.*` and `m
 
 | Method group | Behavior |
 |---|---|
-| `getChallenge`, `authenticate` | Stubbed — every session accepted (returns proto version 1) |
+| `getChallenge`, `authenticate` | Same handshake as the block server |
 | `putMetadata`, `getMetadata`, `getMetadataByTimestamp` | Stores ordered MDBlock revisions per folder, returns inclusive ranges |
 | `getKeyBundles` | Returns the bundles supplied at the most recent putMetadata for that folder |
 | `lock`, `releaseLock` | Per-folder lock IDs |
 | `truncateLock`, `truncateUnlock` | Reuse folder lock with ID=1 |
 | `getFolderHandle`, `getLatestFolderHandle` | Synthesized handle on first request, persisted in store |
-| `registerForUpdates`, `pruneBranch`, `putKeys`, `getKey`, `deleteKey`, `getFoldersForRekey`, `startImplicitTeamMigration` | No-ops with logging |
+| `registerForUpdates` | Pushes new revisions to subscribed connections (`mdbroker.go`) |
+| `putKeys`, `getKey`, `deleteKey` | Server key halves; `getKey` releases a half only to the user and device it was stored for |
+| `pruneBranch`, `getFoldersForRekey`, `startImplicitTeamMigration` | No-ops with logging |
 | `ping`, `ping2` | Liveness, returns server timestamp |
 | `getMerkleRoot*`, `getMerkleNode`, `findNextMD` | Canned merkle root (real merkle tree is out of scope) |
 | `setImplicitTeamModeForTest`, `forceMerkleBuildForTest` | No-ops |
@@ -75,13 +77,15 @@ go build ./cmd/kbfs
 
 If `-cert`/`-key` are set but the files don't exist, a fresh self-signed ECDSA cert is generated and written to those paths. If both are empty, the cert is generated in memory each startup and never persisted — fine for tests, painful for clients that need to trust the cert.
 
-## What's NOT in v2
+## Access control
 
-- **Persistence.** Both stores are pure `map`. Restart loses all blocks and MD. The shape mirrors upstream's `bserver_disk.go` / `mdserver_disk.go` if you want to add it.
-- **Real auth.** Both `authenticateSession` (block) and `authenticate` (md) accept any signature. Real KBFS validates against the server's view of the user's sigchain. Tying this to the api server's session table is the next step toward end-to-end client integration.
-- **Merkle tree.** The MD server returns a canned merkle root for every query. A real implementation maintains a signed, append-only merkle tree.
+With `-api-url` (as `run-all.sh` starts it), every block and metadata call is checked against the folder's members (`acl.go`): private folders allow writers to read and write and readers to read; public folders allow anyone to read and writers to write; team folders follow team roles, fetched from the api's loopback `/__emulator/team_members` route. Without `-api-url`, any authenticated connection may use any folder (unit tests and local experiments only).
+
+## Not implemented
+
+- **Merkle tree.** The MD server returns a canned merkle root for every query.
 - **Quota enforcement.** Every quota query returns generous defaults.
-- **Subscription notifications.** `registerForUpdates` is a no-op; the client won't be told when peers post new MD.
+- **MD validation.** Signatures and revision chaining of posted MDs are verified by the clients, not here.
 
 ## Why this works without importing libkbfs
 

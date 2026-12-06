@@ -64,7 +64,7 @@ func TestSigMultiAcceptAndStore(t *testing.T) {
 	devKey := newTestSigKey(99)
 	_ = users.AddDevice("alice", &Device{DeviceID: "99999999999999999999999999999918", Name: "smoke", Type: "desktop", SigningKID: devKey.kid})
 	link := teamLink(t, devKey, alice.UID, "team.root", "5e1f0000000000000000000000000024",
-		map[string]any{"name": "smoke-team", "members": map[string]any{"owner": []string{alice.UID + "%1"}}})
+		map[string]any{"name": "smoke-team", "members": map[string]any{"owner": []string{alice.UID + "%1"}}}, 1, nil)
 	post := map[string]interface{}{
 		"per_team_key": map[string]interface{}{
 			"generation":     1,

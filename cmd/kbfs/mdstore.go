@@ -88,6 +88,37 @@ func (s *MDStore) Range(folderID string, startRev, stopRev int64) []keybase1.MDB
 	return append([]keybase1.MDBlock(nil), e.revisions[lo-1:hi]...)
 }
 
+// Head returns the folder's latest MD block and its revision count (0 and
+// false when the folder has no revisions). Unlike Range it does not create
+// an entry for an unknown folder.
+func (s *MDStore) Head(folderID string) (keybase1.MDBlock, int, bool) {
+	s.mu.RLock()
+	e, ok := s.folders[folderID]
+	s.mu.RUnlock()
+	if !ok {
+		return keybase1.MDBlock{}, 0, false
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if len(e.revisions) == 0 {
+		return keybase1.MDBlock{}, 0, false
+	}
+	return e.revisions[len(e.revisions)-1], len(e.revisions), true
+}
+
+// HandleIfKnown is Handle without creating an entry for an unknown folder.
+func (s *MDStore) HandleIfKnown(folderID string) []byte {
+	s.mu.RLock()
+	e, ok := s.folders[folderID]
+	s.mu.RUnlock()
+	if !ok {
+		return nil
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return append([]byte(nil), e.handle...)
+}
+
 func (s *MDStore) KeyBundle(folderID string) keybase1.KeyBundleResponse {
 	e := s.folder(folderID)
 	e.mu.Lock()

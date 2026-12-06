@@ -40,6 +40,8 @@ const (
 	SCNotFound                  = 901
 	SCKeyBadSig                 = 918
 	SCSigWrongKey               = 1008
+	SCSigOldSeqno               = 1010
+	SCSigBadTotalOrder          = 1022
 	SCTeamWritePermDenied       = 2625
 )
 

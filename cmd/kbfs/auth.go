@@ -38,6 +38,7 @@ type authSession struct {
 	mu        sync.Mutex
 	challenge string
 	uid       keybase1.UID
+	kid       keybase1.KID // the device key that signed the accepted token
 }
 
 func newAuthSession(server string, expireIn int, apiURL string) *authSession {
@@ -73,6 +74,7 @@ func (a *authSession) verify(signature string) error {
 	}
 	a.mu.Lock()
 	a.uid = tok.UID()
+	a.kid = tok.KID()
 	a.challenge = "" // single use
 	a.mu.Unlock()
 	log.Printf("%s: authenticated uid=%s kid=%s", a.server, tok.UID(), tok.KID())
@@ -84,6 +86,13 @@ func (a *authSession) authenticatedUID() keybase1.UID {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	return a.uid
+}
+
+// authenticatedKID is the device key of the accepted token, or "".
+func (a *authSession) authenticatedKID() keybase1.KID {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.kid
 }
 
 // checkKIDBelongsToUser requires kid among uid's keys as the api lists them.
@@ -106,16 +115,34 @@ var openMethods = map[string]bool{
 	"getChallenge": true, "authenticate": true, "ping": true, "ping2": true,
 }
 
-// requireAuth refuses every method of p except the handshake and pings until
-// a.verify has accepted a token on this connection. A nil session (unit-test
-// handlers) leaves p unchanged.
-func requireAuth(p rpc.Protocol, a *authSession) rpc.Protocol {
+// anonReadMethods may run before authentication when per-folder access
+// checks are on (-api-url): a logged-out daemon keeps its connections
+// unauthenticated and still reads public folders (libkbfs mdserver_remote.go
+// treats NoCurrentSessionError as "logged-out user"). Each handler checks
+// the folder itself, and an unauthenticated caller passes only for public
+// folders; the merkle methods serve no folder data.
+var anonReadMethods = map[string]bool{
+	// keybase.1.metadata
+	"getMetadata": true, "getMetadataByTimestamp": true, "registerForUpdates": true,
+	"getKeyBundles": true, "getFolderHandle": true, "getLatestFolderHandle": true,
+	"getMerkleRoot": true, "getMerkleRootLatest": true, "getMerkleRootSince": true,
+	"getMerkleNode": true, "findNextMD": true,
+	// keybase.1.block
+	"getBlock": true, "getBlockSizes": true,
+}
+
+// requireAuth refuses every method of p except the handshake and pings (and
+// the methods in anon) until a.verify has accepted a token on this
+// connection. A nil session (unit-test handlers) leaves p unchanged. Errors
+// that carry a keybase1.Status (the kbfsmd / kbfsblock server errors) are
+// sent as that status, which is what the daemon's error unwrappers decode.
+func requireAuth(p rpc.Protocol, a *authSession, anon map[string]bool) rpc.Protocol {
 	if a == nil {
 		return p
 	}
 	methods := make(map[string]rpc.ServeHandlerDescription, len(p.Methods))
 	for name, d := range p.Methods {
-		if !openMethods[name] {
+		if !openMethods[name] && !anon[name] {
 			inner := d.Handler
 			d.Handler = func(ctx context.Context, args any) (any, error) {
 				a.mu.Lock()
@@ -129,5 +156,22 @@ func requireAuth(p rpc.Protocol, a *authSession) rpc.Protocol {
 		}
 		methods[name] = d
 	}
-	return rpc.Protocol{Name: p.Name, Methods: methods, WrapError: p.WrapError}
+	wrap := p.WrapError
+	if wrap == nil {
+		wrap = wrapStatusError
+	}
+	return rpc.Protocol{Name: p.Name, Methods: methods, WrapError: wrap}
+}
+
+// wrapStatusError sends an error with a ToStatus method as its
+// keybase1.Status and any other error as its string (the rpc default).
+func wrapStatusError(err error) any {
+	if err == nil {
+		return nil
+	}
+	if s, ok := err.(interface{ ToStatus() keybase1.Status }); ok {
+		st := s.ToStatus()
+		return &st
+	}
+	return err.Error()
 }

@@ -50,11 +50,11 @@ func (k testSigKey) signV1(t *testing.T, body map[string]any) string {
 	return sig
 }
 
-// signV2 signs a V2 outer link whose curr is sha256(inner).
-func (k testSigKey) signV2(t *testing.T, inner string, linkType int) string {
+// signV2 signs a V2 outer link at (seqno, prev) whose curr is sha256(inner).
+func (k testSigKey) signV2(t *testing.T, inner string, linkType int, seqno int, prev []byte) string {
 	t.Helper()
 	sum := sha256.Sum256([]byte(inner))
-	outer, err := msgpackEncode(outerLinkV2Partial2{Version: 2, Seqno: 1, Curr: sum[:], LinkType: linkType, SeqType: 3})
+	outer, err := msgpackEncode(outerLinkV2Partial2{Version: 2, Seqno: int64(seqno), Prev: prev, Curr: sum[:], LinkType: linkType, SeqType: 3})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,6 +63,27 @@ func (k testSigKey) signV2(t *testing.T, inner string, linkType int) string {
 		t.Fatal(err)
 	}
 	return sig
+}
+
+// at stamps a chain position onto a V1 link body (prev null for seqno 1).
+func at(body map[string]any, seqno int, prev []byte) map[string]any {
+	body["seqno"] = seqno
+	body["prev"] = nil
+	if prev != nil {
+		body["prev"] = hex.EncodeToString(prev)
+	}
+	return body
+}
+
+// linkIDOf is the link ID of a posted link: sha256 of its signed payload.
+func linkIDOf(t *testing.T, link map[string]any) []byte {
+	t.Helper()
+	pkt, err := kbcrypto.DecodeArmoredNaclSigInfoPacket(link["sig"].(string))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(pkt.Payload)
+	return sum[:]
 }
 
 // nist builds a long-form NIST (libkb/nist.go) for uid signed by k.
@@ -154,13 +175,13 @@ func callerFor(users *UserStore, sessions *Sessions, auth string) string {
 	return name
 }
 
-func sibkeyLink(t *testing.T, signer testSigKey, uid, newKID, devID string) map[string]any {
-	body := map[string]any{"body": map[string]any{
+func sibkeyLink(t *testing.T, signer testSigKey, uid, newKID, devID string, seqno int, prev []byte) map[string]any {
+	body := at(map[string]any{"body": map[string]any{
 		"type": "sibkey", "version": 1,
 		"key":    map[string]any{"uid": uid, "kid": signer.kid},
 		"sibkey": map[string]any{"kid": newKID},
 		"device": map[string]any{"id": devID, "kid": newKID, "type": "desktop", "name": "new", "status": 1},
-	}}
+	}}, seqno, prev)
 	return map[string]any{"sig": signer.signV1(t, body), "signing_kid": signer.kid, "type": "sibkey"}
 }
 
@@ -192,7 +213,7 @@ func TestKeyMultiSigMultiBindLinksToCaller(t *testing.T) {
 	attacker := newSelfChainUser(users, "attacker", &aKey)
 	attSess := sessions.Mint(attacker).Token
 
-	evil := sibkeyLink(t, xKey, victim.UID, xKey.kid, "11111111111111111111111111111118")
+	evil := sibkeyLink(t, xKey, victim.UID, xKey.kid, "11111111111111111111111111111118", 1, nil)
 	batch := map[string]any{"sigs": []any{evil}}
 
 	// (a) unauthenticated → BAD_SESSION, nothing stored.
@@ -223,14 +244,15 @@ func TestKeyMultiSigMultiBindLinksToCaller(t *testing.T) {
 	// (e) legit: victim's device (NIST) delegates a new sibkey, and the new
 	// key signs a subkey in the same batch.
 	devID := "22222222222222222222222222222218"
-	sub := map[string]any{"body": map[string]any{
+	sib := sibkeyLink(t, vKey, victim.UID, nKey.kid, devID, 1, nil)
+	sub := at(map[string]any{"body": map[string]any{
 		"type": "subkey", "version": 1,
 		"key":    map[string]any{"uid": victim.UID, "kid": nKey.kid},
 		"subkey": map[string]any{"kid": "0121" + strings.Repeat("ab", 32) + "0a"},
 		"device": map[string]any{"id": devID, "kid": "0121" + strings.Repeat("ab", 32) + "0a", "status": 1},
-	}}
+	}}, 2, linkIDOf(t, sib))
 	good := map[string]any{"sigs": []any{
-		sibkeyLink(t, vKey, victim.UID, nKey.kid, devID),
+		sib,
 		map[string]any{"sig": nKey.signV1(t, sub), "signing_kid": nKey.kid, "type": "subkey"},
 	}}
 	if code := postLinks(t, handleKeyMulti, users, sessions, sc, vKey.nist(t, victim.UID), good); code != SCOk {
@@ -264,15 +286,16 @@ func TestKeyMultiSigMultiBindLinksToCaller(t *testing.T) {
 	fSess := sessions.Mint(fresh).Token
 	eKey, e2Key := newTestSigKey(5), newTestSigKey(6)
 	eldest := func(k testSigKey) map[string]any {
-		body := map[string]any{"body": map[string]any{
+		body := at(map[string]any{"body": map[string]any{
 			"type": "eldest", "version": 1,
 			"key":    map[string]any{"uid": fresh.UID, "kid": k.kid},
 			"device": map[string]any{"id": "33333333333333333333333333333318", "kid": k.kid, "type": "desktop", "name": "first", "status": 1},
-		}}
+		}}, 1, nil)
 		return map[string]any{"sig": k.signV1(t, body), "signing_kid": k.kid, "type": "eldest"}
 	}
-	puk := map[string]any{"body": map[string]any{"type": "per_user_key", "version": 1, "key": map[string]any{"uid": fresh.UID, "kid": eKey.kid}}}
-	signup := map[string]any{"sigs": []any{eldest(eKey), map[string]any{"sig": eKey.signV1(t, puk), "signing_kid": eKey.kid, "type": "per_user_key"}}}
+	el := eldest(eKey)
+	puk := at(map[string]any{"body": map[string]any{"type": "per_user_key", "version": 1, "key": map[string]any{"uid": fresh.UID, "kid": eKey.kid}}}, 2, linkIDOf(t, el))
+	signup := map[string]any{"sigs": []any{el, map[string]any{"sig": eKey.signV1(t, puk), "signing_kid": eKey.kid, "type": "per_user_key"}}}
 	if code := postLinks(t, handleKeyMulti, users, sessions, sc, fSess, signup); code != SCOk {
 		t.Fatalf("signup eldest batch: code %d, want %d", code, SCOk)
 	}
@@ -294,13 +317,13 @@ func TestKeyMultiSigMultiBindLinksToCaller(t *testing.T) {
 
 // ---- lead 2: team links need team rights --------------------------------
 
-func teamLink(t *testing.T, k testSigKey, uid, typ, teamID string, team map[string]any) map[string]any {
+func teamLink(t *testing.T, k testSigKey, uid, typ, teamID string, team map[string]any, seqno int, prev []byte) map[string]any {
 	team["id"] = teamID
-	raw, _ := json.Marshal(map[string]any{"body": map[string]any{
+	raw, _ := json.Marshal(at(map[string]any{"body": map[string]any{
 		"type": typ, "version": 2, "key": map[string]any{"uid": uid, "kid": k.kid}, "team": team,
-	}})
+	}}, seqno, prev))
 	inner := string(raw)
-	return map[string]any{"sig": k.signV2(t, inner, v2LinkTypeFromString(typ)), "signing_kid": k.kid,
+	return map[string]any{"sig": k.signV2(t, inner, v2LinkTypeFromString(typ), seqno, prev), "signing_kid": k.kid,
 		"type": typ, "seq_type": 3, "sig_inner": inner, "team_id": teamID, "version": 2}
 }
 
@@ -328,14 +351,14 @@ func TestSigMultiTeamLinksRequireTeamRights(t *testing.T) {
 		return postLinks(t, handleSigMulti, users, sessions, sc, auth, map[string]any{"sigs": sigs})
 	}
 
-	root := teamLink(t, aKey, alice.UID, "team.root", T, map[string]any{"name": "acme", "members": map[string]any{"owner": []string{alice.UID + "%1"}}})
+	root := teamLink(t, aKey, alice.UID, "team.root", T, map[string]any{"name": "acme", "members": map[string]any{"owner": []string{alice.UID + "%1"}}}, 1, nil)
 	if code := post(aNIST(), root); code != SCOk {
 		t.Fatalf("alice creates acme: code %d", code)
 	}
 	if sc.LookupExplicitTeam("acme") != T {
 		t.Fatalf("acme not registered")
 	}
-	addMallory := teamLink(t, mKey, mallory.UID, "team.change_membership", T, map[string]any{"members": map[string]any{"writer": []string{mallory.UID + "%1"}}})
+	addMallory := teamLink(t, mKey, mallory.UID, "team.change_membership", T, map[string]any{"members": map[string]any{"writer": []string{mallory.UID + "%1"}}}, 2, linkIDOf(t, root))
 	if code := post("", addMallory); code != SCBadSession {
 		t.Fatalf("unauthenticated change_membership: code %d, want %d", code, SCBadSession)
 	}
@@ -345,33 +368,33 @@ func TestSigMultiTeamLinksRequireTeamRights(t *testing.T) {
 	if slices.Contains(sc.TeamMembers(T), mallory.UID) {
 		t.Fatalf("outsider added to team")
 	}
-	steal := teamLink(t, mKey, mallory.UID, "team.root", T2, map[string]any{"name": "acme", "members": map[string]any{"owner": []string{mallory.UID + "%1"}}})
+	steal := teamLink(t, mKey, mallory.UID, "team.root", T2, map[string]any{"name": "acme", "members": map[string]any{"owner": []string{mallory.UID + "%1"}}}, 1, nil)
 	if code := post(mNIST(), steal); code == SCOk || sc.LookupExplicitTeam("acme") != T {
 		t.Fatalf("team name re-pointed: code %d, acme → %s", code, sc.LookupExplicitTeam("acme"))
 	}
-	reroot := teamLink(t, mKey, mallory.UID, "team.root", T, map[string]any{"name": "mine", "members": map[string]any{"owner": []string{mallory.UID + "%1"}}})
+	reroot := teamLink(t, mKey, mallory.UID, "team.root", T, map[string]any{"name": "mine", "members": map[string]any{"owner": []string{mallory.UID + "%1"}}}, 1, nil)
 	if code := post(mNIST(), reroot); code == SCOk {
 		t.Fatalf("second team.root on an existing team accepted")
 	}
-	del := teamLink(t, mKey, mallory.UID, "team.delete_up_pointer", T, map[string]any{})
+	del := teamLink(t, mKey, mallory.UID, "team.delete_up_pointer", T, map[string]any{}, 2, linkIDOf(t, root))
 	if code := post(mNIST(), del); code != SCTeamWritePermDenied || sc.LookupExplicitTeam("acme") != T {
 		t.Fatalf("outsider delete: code %d", code)
 	}
-	sub := teamLink(t, mKey, mallory.UID, "team.subteam_head", T2, map[string]any{"name": "acme.evil", "parent": map[string]any{"id": T}})
+	sub := teamLink(t, mKey, mallory.UID, "team.subteam_head", T2, map[string]any{"name": "acme.evil", "parent": map[string]any{"id": T}}, 1, nil)
 	if code := post(mNIST(), sub); code != SCTeamWritePermDenied {
 		t.Fatalf("outsider subteam: code %d, want %d", code, SCTeamWritePermDenied)
 	}
 	// Alice (owner) adds bob as a writer; bob (writer) cannot add mallory.
-	addBob := teamLink(t, aKey, alice.UID, "team.change_membership", T, map[string]any{"members": map[string]any{"writer": []string{bob.UID + "%1"}}})
+	addBob := teamLink(t, aKey, alice.UID, "team.change_membership", T, map[string]any{"members": map[string]any{"writer": []string{bob.UID + "%1"}}}, 2, linkIDOf(t, root))
 	if code := post(aNIST(), addBob); code != SCOk || !slices.Contains(sc.TeamMembers(T), bob.UID) {
 		t.Fatalf("owner adds bob: code %d members %v", code, sc.TeamMembers(T))
 	}
-	bobAdds := teamLink(t, bKey, bob.UID, "team.change_membership", T, map[string]any{"members": map[string]any{"writer": []string{mallory.UID + "%1"}}})
+	bobAdds := teamLink(t, bKey, bob.UID, "team.change_membership", T, map[string]any{"members": map[string]any{"writer": []string{mallory.UID + "%1"}}}, 3, linkIDOf(t, addBob))
 	if code := post(bKey.nist(t, bob.UID), bobAdds); code != SCTeamWritePermDenied {
 		t.Fatalf("writer change_membership: code %d, want %d", code, SCTeamWritePermDenied)
 	}
 	// A valid alice signature with a tampered sig_inner is refused.
-	tampered := teamLink(t, aKey, alice.UID, "team.change_membership", T, map[string]any{"members": map[string]any{"reader": []string{bob.UID + "%1"}}})
+	tampered := teamLink(t, aKey, alice.UID, "team.change_membership", T, map[string]any{"members": map[string]any{"reader": []string{bob.UID + "%1"}}}, 3, linkIDOf(t, addBob))
 	tampered["sig_inner"] = strings.Replace(tampered["sig_inner"].(string), bob.UID, mallory.UID, 1)
 	if code := post(aNIST(), tampered); code != SCKeyBadSig {
 		t.Fatalf("tampered sig_inner: code %d, want %d", code, SCKeyBadSig)
@@ -547,12 +570,12 @@ func TestRevokedDeviceKeysDoNotAuthenticate(t *testing.T) {
 		{DeviceID: "c0000000000000000000000000000018", SigningKID: aKey.kid, EncryptKID: encA},
 		{DeviceID: "d0000000000000000000000000000018", SigningKID: bKey.kid},
 	}
-	body := map[string]any{"body": map[string]any{
+	body := at(map[string]any{"body": map[string]any{
 		"type": "revoke", "version": 1,
 		"key":    map[string]any{"uid": u.UID, "kid": bKey.kid},
 		"revoke": map[string]any{"kids": []string{aKey.kid, encA}},
 		"device": map[string]any{"id": "c0000000000000000000000000000018", "type": "desktop", "status": 2},
-	}}
+	}}, 1, nil)
 	link := map[string]any{"sig": bKey.signV1(t, body), "signing_kid": bKey.kid, "type": "revoke"}
 	if code := postLinks(t, handleKeyMulti, users, sessions, sc, bKey.nist(t, u.UID), map[string]any{"sigs": []any{link}}); code != SCOk {
 		t.Fatalf("revoke link: code %d", code)
@@ -564,7 +587,7 @@ func TestRevokedDeviceKeysDoNotAuthenticate(t *testing.T) {
 		t.Fatalf("chain-revoked key NIST accepted as %q", got)
 	}
 	// The revoked device cannot resurrect itself by re-posting a sibkey.
-	resurrect := sibkeyLink(t, aKey, u.UID, aKey.kid, "c0000000000000000000000000000018")
+	resurrect := sibkeyLink(t, aKey, u.UID, aKey.kid, "c0000000000000000000000000000018", 2, linkIDOf(t, link))
 	if code := postLinks(t, handleKeyMulti, users, sessions, sc, bKey.nist(t, u.UID), map[string]any{"sigs": []any{resurrect}}); code != SCSigWrongKey {
 		t.Fatalf("resurrecting sibkey by revoked key: code %d, want %d", code, SCSigWrongKey)
 	}
