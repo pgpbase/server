@@ -43,6 +43,8 @@ const (
 	SCSigOldSeqno               = 1010
 	SCSigBadTotalOrder          = 1022
 	SCTeamWritePermDenied       = 2625
+	SCTeamBadGeneration         = 2634
+	SCTeamNeedOwner             = 2674
 )
 
 // statusOK is the canonical success envelope status field.

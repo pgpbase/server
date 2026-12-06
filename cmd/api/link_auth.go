@@ -344,54 +344,6 @@ func authorizeLinkBatch(r *http.Request, users *UserStore, sessions *Sessions, s
 	return caller, nil
 }
 
-// teamRoleRank orders keybase1.TeamRole values (0 none, 1 reader, 2 writer,
-// 3 admin, 4 owner, 5 bot, 6 restricted_bot) by privilege.
-func teamRoleRank(role int) int {
-	switch role {
-	case 1:
-		return 3
-	case 2:
-		return 4
-	case 3:
-		return 5
-	case 4:
-		return 6
-	case 5:
-		return 2
-	case 6:
-		return 1
-	}
-	return 0
-}
-
-const (
-	rankReader = 3
-	rankWriter = 4
-	rankAdmin  = 5
-	rankOwner  = 6
-)
-
-// teamParentID returns the parent team of a subteam, from its subteam_head.
-func teamParentID(sigchain *SigchainStore, teamID string) string {
-	for _, l := range sigchain.TeamLinks(teamID) {
-		if l.Type != "team.subteam_head" {
-			continue
-		}
-		var in linkInner
-		if json.Unmarshal([]byte(l.SigInner), &in) == nil {
-			return strings.ToLower(in.Body.Team.Parent.ID)
-		}
-	}
-	return ""
-}
-
-func uvUID(uv string) string {
-	if i := strings.IndexByte(uv, '%'); i >= 0 {
-		uv = uv[:i]
-	}
-	return strings.ToLower(strings.TrimSpace(uv))
-}
-
 func rootTeamName(name string) string {
 	if i := strings.IndexByte(name, '.'); i >= 0 {
 		return name[:i]
@@ -399,24 +351,16 @@ func rootTeamName(name string) string {
 	return name
 }
 
-// authorizeTeamLink checks a team link against the server's team state, with
-// the role a signer needs per upstream teams/chain.go: a new team (team.root,
-// team.subteam_head) must not exist yet and its name must be free; team.root
-// must list the caller as owner; team.subteam_head needs admin in the parent;
-// team.leave needs membership; team.rotate_key and team.kbfs need writer;
-// team.delete_root needs owner; every other team link needs admin (implicit
-// admins of a subteam included, via SigchainStore role fan-in).
-func authorizeTeamLink(sigchain *SigchainStore, users *UserStore, caller *User, teamID, typ, sigInner string, in *linkInner) *linkAuthError {
+// authorizeTeamLink checks a team link against what only the server knows:
+// the team exists (or, for team.root and team.subteam_head, does not yet) and
+// the names it claims are free in the server's name registry. The link's
+// semantics, including the role its signer needs, are checked when it is
+// replayed with upstream's team chain player under the append lock
+// (team_player.go).
+func authorizeTeamLink(sigchain *SigchainStore, users *UserStore, _ *User, teamID, typ, sigInner string, in *linkInner) *linkAuthError {
 	teamID = strings.ToLower(teamID)
 	if in.Body.Team.ID != "" && !strings.EqualFold(in.Body.Team.ID, teamID) {
 		return linkErr(SCInputError, "INPUT_ERROR", "body.team.id does not match team_id")
-	}
-	uid := strings.ToLower(caller.UID)
-	role := func(id string) int {
-		return teamRoleRank(teamMemberRoles(sigchain, id, map[string]bool{})[uid])
-	}
-	denied := func(what string) *linkAuthError {
-		return linkErr(SCTeamWritePermDenied, "TEAM_WRITE_PERM_DENIED", "%s: %s lacks permission on team %s", typ, caller.Username, what)
 	}
 	nameFree := func(name string) bool {
 		id := sigchain.LookupExplicitTeam(name)
@@ -426,15 +370,6 @@ func authorizeTeamLink(sigchain *SigchainStore, users *UserStore, caller *User, 
 	case "team.root":
 		if len(sigchain.TeamLinks(teamID)) > 0 {
 			return linkErr(SCInputError, "INPUT_ERROR", "team %s already exists", teamID)
-		}
-		owner := false
-		for _, uv := range in.Body.Team.Members.Owner {
-			if uvUID(uv) == uid {
-				owner = true
-			}
-		}
-		if !owner {
-			return denied(teamID)
 		}
 		if name, ok := explicitTeamNameFromTeamRoot(sigInner); ok && !nameFree(name) {
 			return linkErr(SCInputError, "INPUT_ERROR", "team name %q is taken", name)
@@ -451,11 +386,8 @@ func authorizeTeamLink(sigchain *SigchainStore, users *UserStore, caller *User, 
 		if len(sigchain.TeamLinks(teamID)) > 0 {
 			return linkErr(SCInputError, "INPUT_ERROR", "team %s already exists", teamID)
 		}
-		parent := strings.ToLower(in.Body.Team.Parent.ID)
-		if parent == "" || role(parent) < rankAdmin {
-			return denied(parent)
-		}
 		name := in.Body.Team.Name
+		parent := strings.ToLower(in.Body.Team.Parent.ID)
 		if pn := sigchain.ExplicitTeamName(parent); pn != "" && name != "" && !strings.HasPrefix(name, pn+".") {
 			return linkErr(SCInputError, "INPUT_ERROR", "subteam name %q is not under %q", name, pn)
 		}
@@ -467,28 +399,11 @@ func authorizeTeamLink(sigchain *SigchainStore, users *UserStore, caller *User, 
 	if len(sigchain.TeamLinks(teamID)) == 0 {
 		return linkErr(SCTeamNotFound, "TEAM_NOT_FOUND", "no team %s", teamID)
 	}
-	need := rankAdmin
 	switch typ {
-	case "team.leave":
-		need = 1
-	case "team.rotate_key", "team.kbfs":
-		need = rankWriter
-	case "team.delete_root":
-		need = rankOwner
-	}
-	if role(teamID) < need {
-		return denied(teamID)
-	}
-	switch typ {
-	case "team.rename_subteam", "team.delete_subteam":
+	case "team.rename_subteam":
 		child := strings.ToLower(in.Body.Team.Subteam.ID)
-		if child == "" || teamParentID(sigchain, child) != teamID {
-			return linkErr(SCInputError, "INPUT_ERROR", "%s is not a subteam of %s", child, teamID)
-		}
-		if typ == "team.rename_subteam" {
-			if newName := in.Body.Team.Subteam.Name; newName != "" && !renameAllowed(sigchain, child, newName) {
-				return linkErr(SCInputError, "INPUT_ERROR", "cannot rename to %q", newName)
-			}
+		if newName := in.Body.Team.Subteam.Name; newName != "" && !renameAllowed(sigchain, child, newName) {
+			return linkErr(SCInputError, "INPUT_ERROR", "cannot rename to %q", newName)
 		}
 	case "team.rename_up_pointer":
 		if newName := in.Body.Team.Name; newName != "" && !renameAllowed(sigchain, teamID, newName) {

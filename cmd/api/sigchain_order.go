@@ -12,6 +12,7 @@ import (
 	"slices"
 
 	"github.com/keybase/client/go/kbcrypto"
+	"github.com/keybase/client/go/protocol/keybase1"
 	codec "github.com/keybase/go-codec/codec"
 )
 
@@ -175,6 +176,9 @@ func userChainBase(u *User, sc *SigchainStore) chainBase {
 type orderedLink struct {
 	Link *SigchainLink
 	Pos  *linkPosition
+	// Signer is the signer of a team link (the caller's uid and eldest
+	// seqno), for the team chain player.
+	Signer keybase1.UserVersion
 }
 
 // AppendOrdered checks that every link of batch extends its chain (team
@@ -247,11 +251,17 @@ func (s *SigchainStore) AppendOrdered(batch []orderedLink, userBase chainBase) (
 		}
 		t.seqno++
 	}
+	// Team links must also play on their team's chain state (team_player.go).
+	commit, aerr := s.replayTeamLinksLocked(batch, appended)
+	if aerr != nil {
+		return nil, aerr
+	}
 	for i, b := range batch {
 		if appended[i] {
 			s.appendLocked(b.Link)
 		}
 	}
+	commit()
 	return appended, nil
 }
 
@@ -263,6 +273,7 @@ func (s *SigchainStore) AppendOrdered(batch []orderedLink, userBase chainBase) (
 func appendLinkBatch(sc *SigchainStore, caller *User, links []postedLink) *linkAuthError {
 	var batch []orderedLink
 	var idx []int
+	signer, _ := teamSignerUV(caller.UID, caller.eldestSeqno())
 	for i, s := range links {
 		if s.dup {
 			continue
@@ -281,7 +292,7 @@ func appendLinkBatch(sc *SigchainStore, caller *User, links []postedLink) *linkA
 			UID:          uid,
 			Version:      s.Version,
 			PGPPublicKey: s.pgpKey,
-		}, Pos: s.pos})
+		}, Pos: s.pos, Signer: signer})
 		idx = append(idx, i)
 	}
 	if len(batch) == 0 {

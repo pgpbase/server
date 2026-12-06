@@ -63,8 +63,9 @@ func TestSigMultiAcceptAndStore(t *testing.T) {
 	alice, _ := users.ByUsername("alice")
 	devKey := newTestSigKey(99)
 	_ = users.AddDevice("alice", &Device{DeviceID: "99999999999999999999999999999918", Name: "smoke", Type: "desktop", SigningKID: devKey.kid})
-	link := teamLink(t, devKey, alice.UID, "team.root", "5e1f0000000000000000000000000024",
-		map[string]any{"name": "smoke-team", "members": map[string]any{"owner": []string{alice.UID + "%1"}}}, 1, nil)
+	smokeTeam := rootTeamID("smoketeam")
+	link := teamLink(t, devKey, alice.UID, "team.root", smokeTeam,
+		map[string]any{"name": "smoketeam", "members": map[string]any{"owner": []string{alice.UID + "%1"}}}, 1, nil)
 	post := map[string]interface{}{
 		"per_team_key": map[string]interface{}{
 			"generation":     1,
@@ -90,7 +91,7 @@ func TestSigMultiAcceptAndStore(t *testing.T) {
 	}
 
 	// 3) Store now has one link under the team_id.
-	links := sigchain.TeamLinks("5e1f0000000000000000000000000024")
+	links := sigchain.TeamLinks(smokeTeam)
 	if len(links) != 1 {
 		t.Fatalf("expected 1 team link stored, got %d", len(links))
 	}
@@ -107,7 +108,7 @@ func TestSigMultiAcceptAndStore(t *testing.T) {
 	if err := dst.Restore(snap); err != nil {
 		t.Fatalf("restore: %v", err)
 	}
-	if len(dst.TeamLinks("5e1f0000000000000000000000000024")) != 1 {
+	if len(dst.TeamLinks(smokeTeam)) != 1 {
 		t.Fatalf("link did not survive snapshot/restore")
 	}
 }

@@ -10,6 +10,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -19,6 +20,7 @@ import (
 	"time"
 
 	"github.com/keybase/client/go/kbcrypto"
+	"github.com/keybase/client/go/protocol/keybase1"
 	codec "github.com/keybase/go-codec/codec"
 )
 
@@ -317,14 +319,64 @@ func TestKeyMultiSigMultiBindLinksToCaller(t *testing.T) {
 
 // ---- lead 2: team links need team rights --------------------------------
 
+// teamLink builds a team link as the daemon does (teams/sig.go): a V2 outer
+// link over the inner JSON {body:{key,team,type,version:2}, ctime, prev,
+// seqno, seq_type:3, tag:"signature"}. team.root and team.subteam_head get a
+// generation-1 per-team key; any link whose team map has "per_team_key": n
+// (an int) gets generation n. The key's reverse sig is made with a signing
+// key derived from (team, generation), so the team chain player accepts it.
 func teamLink(t *testing.T, k testSigKey, uid, typ, teamID string, team map[string]any, seqno int, prev []byte) map[string]any {
+	t.Helper()
 	team["id"] = teamID
-	raw, _ := json.Marshal(at(map[string]any{"body": map[string]any{
+	gen, _ := team["per_team_key"].(int)
+	if gen == 0 && (typ == "team.root" || typ == "team.subteam_head") {
+		gen = 1
+	}
+	inner := at(map[string]any{"body": map[string]any{
 		"type": typ, "version": 2, "key": map[string]any{"uid": uid, "kid": k.kid}, "team": team,
-	}}, seqno, prev))
-	inner := string(raw)
-	return map[string]any{"sig": k.signV2(t, inner, v2LinkTypeFromString(typ), seqno, prev), "signing_kid": k.kid,
-		"type": typ, "seq_type": 3, "sig_inner": inner, "team_id": teamID, "version": 2}
+	}, "ctime": 1700000000, "seq_type": 3, "tag": "signature"}, seqno, prev)
+	if gen > 0 {
+		ptk := ptkTestKey(teamID, gen)
+		enc := sha256.Sum256([]byte(fmt.Sprintf("enc|%s|%d", teamID, gen)))
+		sec := map[string]any{"generation": gen, "signing_kid": ptk.kid,
+			"encryption_kid": "0121" + hex.EncodeToString(enc[:]) + "0a", "reverse_sig": nil}
+		team["per_team_key"] = sec
+		raw, _ := json.Marshal(inner)
+		rsig, _, err := ptk.priv.SignToStringV0(raw, ptk.pub)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sec["reverse_sig"] = rsig
+	}
+	raw, _ := json.Marshal(inner)
+	innerS := string(raw)
+	return map[string]any{"sig": k.signV2(t, innerS, v2LinkTypeFromString(typ), seqno, prev), "signing_kid": k.kid,
+		"type": typ, "seq_type": 3, "sig_inner": innerS, "team_id": teamID, "version": 2}
+}
+
+// ptkTestKey is the per-team signing key of (team, generation) in tests.
+func ptkTestKey(teamID string, gen int) testSigKey {
+	seed := sha256.Sum256([]byte(fmt.Sprintf("ptk|%s|%d", teamID, gen)))
+	priv, pub := pdpkaKeyFromSeed(seed[:])
+	return testSigKey{priv: priv, pub: pub, kid: pub.GetKID().String()}
+}
+
+// rootTeamID is the team ID of a private root team (sha256 of its name).
+func rootTeamID(name string) string {
+	n, err := keybase1.TeamNameFromString(name)
+	if err != nil {
+		panic(err)
+	}
+	return n.ToPrivateTeamID().String()
+}
+
+// newTeamTestUser is a user with eldest seqno 1 (members are listed as
+// uid%1) whose device key k is active.
+func newTeamTestUser(store *UserStore, name string, k testSigKey) *User {
+	u := &User{Username: name, UID: deriveUID(name), Salt: []byte("0123456789abcdef"), PPGeneration: 1, EldestSeqno: 1,
+		Devices: []*Device{{DeviceID: hex.EncodeToString([]byte(name + "-dev-000000"))[:30] + "18", Name: name + " dev", Type: "desktop", SigningKID: k.kid}}}
+	store.Add(u)
+	return u
 }
 
 // TestSigMultiTeamLinksRequireTeamRights: team links used to be applied for
@@ -337,12 +389,12 @@ func TestSigMultiTeamLinksRequireTeamRights(t *testing.T) {
 	sc := NewSigchainStore()
 	useGlobalStores(t, users, sc)
 	aKey, mKey, bKey := newTestSigKey(11), newTestSigKey(12), newTestSigKey(13)
-	alice := newSelfChainUser(users, "talice", &aKey)
-	mallory := newSelfChainUser(users, "tmallory", &mKey)
-	bob := newSelfChainUser(users, "tbob", &bKey)
+	alice := newTeamTestUser(users, "talice", aKey)
+	mallory := newTeamTestUser(users, "tmallory", mKey)
+	bob := newTeamTestUser(users, "tbob", bKey)
 	aNIST := func() string { return aKey.nist(t, alice.UID) }
 	mNIST := func() string { return mKey.nist(t, mallory.UID) }
-	const T, T2 = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa24", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb24"
+	T, T2 := rootTeamID("acme"), "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbb25"
 	post := func(auth string, links ...map[string]any) int {
 		sigs := make([]any, len(links))
 		for i := range links {

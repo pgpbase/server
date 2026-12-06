@@ -80,6 +80,9 @@ type SigchainStore struct {
 	// flows targeting a named team.
 	explicitTeams map[string]string
 	nextID        int
+	// players caches the replayed team chain state per team_id
+	// (team_player.go); rebuilt lazily from team, never persisted.
+	players map[string]*teamPlayerEntry
 }
 
 // SigchainLink is one accepted chain link. Fields mirror the request body
@@ -99,6 +102,12 @@ type SigchainLink struct {
 	// (its public_key argument), kept so later links signed by that key can
 	// be verified (link_verify_pgp.go).
 	PGPPublicKey string `json:"pgp_public_key,omitempty"`
+	// SignerEldestSeqno and SignerImplicitAdmin record, for a team link,
+	// the signer's UserVersion eldest seqno and whether it signed with
+	// admin power derived from an ancestor team, so the team chain player
+	// can replay the stored chain (team_player.go).
+	SignerEldestSeqno   int  `json:"signer_eldest_seqno,omitempty"`
+	SignerImplicitAdmin bool `json:"signer_implicit_admin,omitempty"`
 }
 
 func NewSigchainStore() *SigchainStore {
@@ -109,6 +118,7 @@ func NewSigchainStore() *SigchainStore {
 		teamPrevs:     make(map[string]map[int]string),
 		implicitTeams: make(map[string]string),
 		explicitTeams: make(map[string]string),
+		players:       make(map[string]*teamPlayerEntry),
 	}
 }
 
@@ -947,5 +957,6 @@ func (s *SigchainStore) Restore(data []byte) error {
 	if s.explicitTeams == nil {
 		s.explicitTeams = make(map[string]string)
 	}
+	s.players = make(map[string]*teamPlayerEntry)
 	return nil
 }

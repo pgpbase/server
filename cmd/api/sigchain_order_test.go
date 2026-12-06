@@ -115,9 +115,9 @@ func TestTeamChainOrdering(t *testing.T) {
 	sc := NewSigchainStore()
 	useGlobalStores(t, users, sc)
 	aKey, bKey := newTestSigKey(61), newTestSigKey(62)
-	alice := newSelfChainUser(users, "oalice", &aKey)
-	bob := newSelfChainUser(users, "obob", &bKey)
-	const T, S = "cccccccccccccccccccccccccccccc24", "dddddddddddddddddddddddddddddd24"
+	alice := newTeamTestUser(users, "oalice", aKey)
+	bob := newTeamTestUser(users, "obob", bKey)
+	T, S := rootTeamID("ordteam"), "dddddddddddddddddddddddddddddd25"
 	post := func(auth string, links ...map[string]any) int {
 		return postLinks(t, handleSigMulti, users, sessions, sc, auth, sigsOf(links...))
 	}
@@ -163,7 +163,8 @@ func TestTeamChainOrdering(t *testing.T) {
 	// Subteam creation posts the parent's new_subteam and the child's
 	// subteam_head in one batch: two chains, each ordered on its own.
 	newSub := teamLink(t, aKey, alice.UID, "team.new_subteam", T, map[string]any{"subteam": map[string]any{"id": S, "name": "ordteam.sub"}}, 4, linkIDOf(t, good))
-	head := teamLink(t, aKey, alice.UID, "team.subteam_head", S, map[string]any{"name": "ordteam.sub", "parent": map[string]any{"id": T}}, 1, nil)
+	head := teamLink(t, aKey, alice.UID, "team.subteam_head", S, map[string]any{"name": "ordteam.sub",
+		"parent": map[string]any{"id": T, "seqno": 4, "seq_type": 3}, "members": map[string]any{}}, 1, nil)
 	if code := post(aNIST(), newSub, head); code != SCOk {
 		t.Fatalf("subteam batch: code %d", code)
 	}
@@ -187,8 +188,8 @@ func TestConcurrentPostsCannotBothExtendTail(t *testing.T) {
 	sc := NewSigchainStore()
 	useGlobalStores(t, users, sc)
 	aKey := newTestSigKey(71)
-	alice := newSelfChainUser(users, "calice", &aKey)
-	const T = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeee24"
+	alice := newTeamTestUser(users, "calice", aKey)
+	T := rootTeamID("raceteam")
 	root := teamLink(t, aKey, alice.UID, "team.root", T, map[string]any{"name": "raceteam",
 		"members": map[string]any{"owner": []string{alice.UID + "%1"}}}, 1, nil)
 	if code := postLinks(t, handleSigMulti, users, sessions, sc, aKey.nist(t, alice.UID), sigsOf(root)); code != SCOk {
@@ -199,7 +200,7 @@ func TestConcurrentPostsCannotBothExtendTail(t *testing.T) {
 	auths := make([]string, n)
 	for i := range links {
 		links[i] = teamLink(t, aKey, alice.UID, "team.change_membership", T, map[string]any{
-			"members": map[string]any{"reader": []string{fmt.Sprintf("%030x19", i)}}}, 2, linkIDOf(t, root))
+			"members": map[string]any{"reader": []string{fmt.Sprintf("%030x19%%1", i)}}}, 2, linkIDOf(t, root))
 		auths[i] = aKey.nist(t, alice.UID)
 	}
 	codes := make([]int, n)

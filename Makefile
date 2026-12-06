@@ -68,8 +68,6 @@ test: # run all unit tests
 	go test ./...
 
 test-integration: build $(BIN_DIR)/keybase # build all + the upstream daemon, then drive the end-to-end scenario
-	@echo "stopping any prior server processes…"
-	-@./scripts/run-all.sh stop 2>/dev/null || true
 	./$(BIN_DIR)/integration-test -repo-root $(CURDIR) -upstream-root $(UPSTREAM_ROOT) -timeout 1800s
 
 certs: $(TLS_DIR)/server.crt # generate shared TLS cert + CA in ./tls/

@@ -12,6 +12,7 @@ require (
 )
 
 require (
+	camlistore.org v0.0.0-20161205184337-c55c8602d3ce // indirect
 	github.com/PuerkitoBio/goquery v1.12.0 // indirect
 	github.com/andybalholm/cascadia v1.3.3 // indirect
 	github.com/blang/semver/v4 v4.0.0 // indirect
@@ -34,27 +35,43 @@ require (
 	github.com/keybase/go-merkle-tree v0.0.0-20260909170101-b5943b9f9586 // indirect
 	github.com/keybase/go-triplesec v0.0.0-20260909170152-be7629d2f461 // indirect
 	github.com/keybase/go-winio v0.4.12-0.20181031203417-0903bf878a72 // indirect
+	github.com/keybase/golang-ico v0.0.0-20181117022008-819cbeb217c9 // indirect
 	github.com/keybase/msgpackzip v0.0.0-20260909174327-47c0c65d548a // indirect
+	github.com/keybase/pipeliner v0.0.0-20260909170448-94c6ed58540b // indirect
 	github.com/keybase/saltpack v0.0.0-20260909171118-5bef7952e563 // indirect
+	github.com/kyokomi/emoji/v2 v2.2.14 // indirect
 	github.com/mattn/go-isatty v0.0.20 // indirect
 	github.com/miekg/dns v1.1.69 // indirect
+	github.com/nf/cr2 v0.0.0-20140528043846-05d46fef4f2f // indirect
+	github.com/nfnt/resize v0.0.0-20160724205520-891127d8d1b5 // indirect
 	github.com/pkg/errors v0.9.1 // indirect
 	github.com/pkg/xattr v0.2.2 // indirect
 	github.com/pmezard/go-difflib v1.0.0 // indirect
+	github.com/rwcarlsen/goexif v0.0.0-20150520140647-709fab3d192d // indirect
 	github.com/stellar/go-xdr v0.0.0-20211103144802-8017fc4bdfee // indirect
 	github.com/stretchr/testify v1.11.1 // indirect
 	github.com/syndtr/goleveldb v1.0.0 // indirect
 	go.uber.org/mock v0.6.0 // indirect
+	go4.org v0.0.0-20161118210015-09d86de304dc // indirect
+	golang.org/x/image v0.46.0 // indirect
 	golang.org/x/mod v0.41.0 // indirect
 	golang.org/x/net v0.62.0 // indirect
 	golang.org/x/sync v0.24.0 // indirect
 	golang.org/x/sys v0.49.0 // indirect
+	golang.org/x/text v0.43.0 // indirect
 	golang.org/x/time v0.14.0 // indirect
 	golang.org/x/tools v0.51.0 // indirect
 	gopkg.in/yaml.v3 v3.0.1 // indirect
+	mvdan.cc/xurls/v2 v2.0.0-00010101000000-000000000000 // indirect
 	stathat.com/c/ramcache v1.0.0 // indirect
 )
 
 // Match the client module's goleveldb fork — upstream v1.0.0 dropped fields
 // (DBStats.MemCompactionActive/TableCompactionActive) that client/go/libkb uses.
 replace github.com/syndtr/goleveldb => github.com/keybase/goleveldb v1.0.1-0.20261123171720-74b2471cb276
+
+// The client module's teams package (cmd/api/team_player.go) pulls in
+// packages whose dependencies the client module also replaces.
+replace mvdan.cc/xurls/v2 => github.com/keybase/xurls/v2 v2.0.1-0.20190725180013-1e015cacd06c
+
+replace camlistore.org v0.0.0-20161205184337-c55c8602d3ce => perkeep.org v0.0.0-20161205184337-c55c8602d3ce
