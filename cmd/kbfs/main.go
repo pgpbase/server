@@ -216,7 +216,7 @@ func runMDListener(_ context.Context, addr string, tlsCfg *tls.Config, mdStore *
 func serveMD(conn net.Conn, mdStore *MDStore, keyHalfStore *KeyHalfStore, trees *merkleTrees, broker *MDBroker, apiURL string, acl *folderACL, anon map[string]bool, lf rpc.LogFactory) {
 	log.Printf("kbfs/md: new connection from %s", conn.RemoteAddr())
 	xp := rpc.NewTransport(conn, lf, nil, nil, rpc.DefaultMaxFrameLength)
-	srv := rpc.NewServer(xp, nil)
+	srv := newRPCServer(xp, wrapMDError)
 	// Build an outgoing MetadataUpdate client on the SAME transport
 	// (go-framed-msgpack-rpc is bidirectional) and register it so PutMetadata
 	// can push keybase.1.metadataUpdate.metadataUpdate back to this daemon.
@@ -267,10 +267,20 @@ func runListener(ctx context.Context, name, addr string, tlsCfg *tls.Config, new
 	}
 }
 
+// newRPCServer serves one daemon connection. rpc.Server.Register replaces
+// each protocol's WrapError with the server's own, so the server-wide one
+// must be wrapMDError or wrapBlockError: the daemon's error unwrappers
+// (kbfsmd/kbfsblock.ServerErrorUnwrapper) decode only a keybase1.Status,
+// and an error sent as a string fails to decode, which tears down its
+// connection (libkbfs then reconnects and retries the put forever).
+func newRPCServer(xp rpc.Transporter, wrap rpc.WrapErrorFunc) *rpc.Server {
+	return rpc.NewServer(xp, wrap)
+}
+
 func serve(_ context.Context, name string, conn net.Conn, proto rpc.Protocol, lf rpc.LogFactory) {
 	log.Printf("kbfs/%s: new connection from %s", name, conn.RemoteAddr())
 	xp := rpc.NewTransport(conn, lf, nil, nil, rpc.DefaultMaxFrameLength)
-	srv := rpc.NewServer(xp, nil)
+	srv := newRPCServer(xp, wrapBlockError) // serve runs the block listener
 	if err := srv.Register(proto); err != nil {
 		log.Printf("%s/register: %v", name, err)
 		_ = conn.Close()

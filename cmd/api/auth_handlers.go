@@ -1223,14 +1223,14 @@ func handleSigMulti(w http.ResponseWriter, r *http.Request, users *UserStore, se
 				// Push the subteam's initial membership to the chat server.
 				// The subteam_head's body.team.members rarely lists anyone
 				// (the creator is implicit admin via parent), so we walk
-				// SigchainStore.TeamMembers — which fans in parent admins
-				// for subteams. For Step 27's nested subteam this captures
-				// alice via the 2-hop fan-in (sub2 → sub's admins → parent's
-				// admins → alice). Without this push, the chat server's
-				// explicit_team snapshot for a newly-created subteam stays
-				// empty until the first change_membership.
+				// SigchainStore.TeamMembers — which includes the owners and
+				// admins of every ancestor as implicit admins. For Step 27's
+				// nested subteam this captures alice, owner of the root.
+				// Without this push, the chat server's explicit_team
+				// snapshot for a newly-created subteam stays empty until
+				// the first change_membership.
 				if pusher := chatPusherFromCtx(r.Context()); pusher != nil {
-					uids := sigchain.TeamMembers(s.TeamID)
+					uids := sigchain.TeamExplicitMembers(s.TeamID)
 					pusher.PushExplicitTeam(r.Context(), s.TeamID, name, uids)
 				}
 			}
@@ -1252,7 +1252,7 @@ func handleSigMulti(w http.ResponseWriter, r *http.Request, users *UserStore, se
 				// zero matches, leaving the broker broadcasting only to
 				// the sender.
 				if pusher := chatPusherFromCtx(r.Context()); pusher != nil {
-					uids := explicitTeamMembersFromTeamRoot(s.SigInner)
+					uids := sigchain.TeamExplicitMembers(s.TeamID)
 					pusher.PushExplicitTeam(r.Context(), s.TeamID, name, uids)
 				}
 			}
@@ -1271,15 +1271,15 @@ func handleSigMulti(w http.ResponseWriter, r *http.Request, users *UserStore, se
 		// `keybase team leave`. Upstream encodes this as a *distinct*
 		// link type from change_membership (LinkTypeLeave vs
 		// LinkTypeChangeMembership) so we fan it in here separately.
-		// computeRoleForUID handles it by reading body.key.uid as the
-		// signer; TeamMembers re-uses that walk, so by the time we call
-		// it the leaving UID is gone from the set. Without firing the
-		// pusher on team.leave the chat server's snapshot would still
-		// hold the leaver — Step 20 catches this exact regression.
+		// The chain player drops the signer's role on team.leave, so by
+		// the time we call TeamMembers the leaving UID is gone from the
+		// set. Without firing the pusher on team.leave the chat server's
+		// snapshot would still hold the leaver — Step 20 catches this
+		// exact regression.
 		if s.TeamID != "" && (s.Type == "team.change_membership" || s.Type == "team.leave") && s.SigInner != "" {
 			if pusher := chatPusherFromCtx(r.Context()); pusher != nil {
 				if name := sigchain.ExplicitTeamName(s.TeamID); name != "" {
-					uids := sigchain.TeamMembers(s.TeamID)
+					uids := sigchain.TeamExplicitMembers(s.TeamID)
 					pusher.PushExplicitTeam(r.Context(), s.TeamID, name, uids)
 				}
 			}
@@ -1297,7 +1297,7 @@ func handleSigMulti(w http.ResponseWriter, r *http.Request, users *UserStore, se
 				sigchain.RenameExplicitTeam(s.TeamID, newName)
 				log.Printf("sig/multi: subteam renamed (up_pointer) → %q on team_id=%s", newName, s.TeamID)
 				if pusher := chatPusherFromCtx(r.Context()); pusher != nil {
-					uids := sigchain.TeamMembers(s.TeamID)
+					uids := sigchain.TeamExplicitMembers(s.TeamID)
 					pusher.PushExplicitTeam(r.Context(), s.TeamID, newName, uids)
 				}
 			}
@@ -1311,7 +1311,7 @@ func handleSigMulti(w http.ResponseWriter, r *http.Request, users *UserStore, se
 				sigchain.RenameExplicitTeam(childID, newName)
 				log.Printf("sig/multi: subteam renamed (rename_subteam) child=%s → %q (parent=%s)", childID, newName, s.TeamID)
 				if pusher := chatPusherFromCtx(r.Context()); pusher != nil {
-					uids := sigchain.TeamMembers(childID)
+					uids := sigchain.TeamExplicitMembers(childID)
 					pusher.PushExplicitTeam(r.Context(), childID, newName, uids)
 				}
 			}
@@ -1525,54 +1525,6 @@ func childSubteamFromRenameSubteam(sigInner string) (string, string, bool) {
 		return "", "", false
 	}
 	return id, name, true
-}
-
-// explicitTeamMembersFromTeamRoot parses a team_root sig_inner and returns
-// the set of UIDs that appear in members.{owner,admin,writer,reader}. Each
-// entry is a UV ("<uid>%<eldest>"); the UID half is taken and lowercased.
-// Returns nil if the link isn't a recognizable team_root or the members
-// block is empty. UnlikelimplicitTeamMembers, the existence of an unresolvable
-// UID isn't treated as fatal — the team push to the chat server just
-// captures whatever UIDs the link declared, and skipping a UID would silently
-// produce undeliverable chats.
-func explicitTeamMembersFromTeamRoot(sigInner string) []string {
-	var parsed struct {
-		Body struct {
-			Team struct {
-				IsImplicit bool `json:"is_implicit"`
-				Members    struct {
-					Owner  []string `json:"owner"`
-					Admin  []string `json:"admin"`
-					Writer []string `json:"writer"`
-					Reader []string `json:"reader"`
-				} `json:"members"`
-			} `json:"team"`
-		} `json:"body"`
-	}
-	if err := json.Unmarshal([]byte(sigInner), &parsed); err != nil {
-		return nil
-	}
-	seen := make(map[string]bool)
-	var uids []string
-	add := func(uvs []string) {
-		for _, uv := range uvs {
-			uid := uv
-			if i := strings.IndexByte(uv, '%'); i >= 0 {
-				uid = uv[:i]
-			}
-			uid = strings.ToLower(strings.TrimSpace(uid))
-			if uid == "" || seen[uid] {
-				continue
-			}
-			seen[uid] = true
-			uids = append(uids, uid)
-		}
-	}
-	add(parsed.Body.Team.Members.Owner)
-	add(parsed.Body.Team.Members.Admin)
-	add(parsed.Body.Team.Members.Writer)
-	add(parsed.Body.Team.Members.Reader)
-	return uids
 }
 
 // deviceFromSibkeySigInner pulls the {device_id, name, type, signing_kid}

@@ -423,9 +423,8 @@ func handleTeamRejectInviteAcceptance(w http.ResponseWriter, r *http.Request, us
 //	 member_count, allow_profile_promote, is_member_showcased}
 //
 // Role integers match keybase1.TeamRole — 0=none, 1=reader, 2=writer,
-// 3=admin, 4=owner, 5=bot, 6=restricted_bot. Roles are computed by walking
-// the team's chain in order; each link's body.team.members.{role} slot
-// reassigns the UID's role (see SigchainStore.computeRoleForUID).
+// 3=admin, 4=owner, 5=bot, 6=restricted_bot. Roles are read from the team
+// chain player's state (SigchainStore.TeamMembershipsForUID).
 //
 // The caller's UID is read from the NIST blob (via identifyCaller) and
 // used as the default target UID; a `uid=<hex>` query param overrides for
@@ -546,27 +545,14 @@ func handleTeamTeammatesForUser(w http.ResponseWriter, r *http.Request, users *U
 			continue
 		}
 		teamName := sigchain.ExplicitTeamName(m.TeamID)
-		members := sigchain.TeamMembers(m.TeamID)
+		// Each row carries that member's own effective role in THIS team
+		// (implicit admins as admin), not the caller's.
+		members := sigchain.TeamRoles(m.TeamID)
 		var mc int
 		if countMembers {
 			mc = len(members)
 		}
-		for _, otherUID := range members {
-			// Look up this UID's role inside THIS team (each membership row
-			// must carry its own role, not the caller's). Single-link probe
-			// is enough — TeamMembershipsForUID does the same walk for the
-			// queried UID and we want the per-team-per-UID role here.
-			peerMemberships := sigchain.TeamMembershipsForUID(otherUID)
-			role := 0
-			for _, pm := range peerMemberships {
-				if pm.TeamID == m.TeamID {
-					role = pm.Role
-					break
-				}
-			}
-			if role == 0 {
-				continue
-			}
+		for otherUID, role := range members {
 			row := map[string]interface{}{
 				"uid":                   otherUID,
 				"team_id":               m.TeamID,

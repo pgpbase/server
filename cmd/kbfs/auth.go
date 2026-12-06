@@ -5,12 +5,15 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"sync"
 	"time"
 
 	"github.com/keybase/client/go/auth"
+	"github.com/keybase/client/go/kbfs/kbfsblock"
+	"github.com/keybase/client/go/kbfs/kbfsmd"
 	keybase1 "github.com/keybase/client/go/protocol/keybase1"
 	"github.com/keybase/go-framed-msgpack-rpc/rpc"
 
@@ -137,6 +140,8 @@ var anonReadMethods = map[string]bool{
 // connection. A nil session (unit-test handlers) leaves p unchanged. Errors
 // that carry a keybase1.Status (the kbfsmd / kbfsblock server errors) are
 // sent as that status, which is what the daemon's error unwrappers decode.
+// (rpc.Server.Register overrides the WrapError set here with the server's;
+// the listeners build their servers with newRPCServer for that reason.)
 func requireAuth(p rpc.Protocol, a *authSession, anon map[string]bool) rpc.Protocol {
 	if a == nil {
 		return p
@@ -166,6 +171,8 @@ func requireAuth(p rpc.Protocol, a *authSession, anon map[string]bool) rpc.Proto
 
 // wrapStatusError sends an error with a ToStatus method as its
 // keybase1.Status and any other error as its string (the rpc default).
+// The listeners use wrapMDError/wrapBlockError instead, which never send a
+// string.
 func wrapStatusError(err error) any {
 	if err == nil {
 		return nil
@@ -175,4 +182,24 @@ func wrapStatusError(err error) any {
 		return &st
 	}
 	return err.Error()
+}
+
+// wrapMDError is wrapStatusError for the md server: a plain error goes out
+// as kbfsmd's generic server error (2800), which kbfsmd.ServerErrorUnwrapper
+// decodes, instead of a string the daemon can't decode.
+func wrapMDError(err error) any {
+	if st, ok := wrapStatusError(err).(string); ok {
+		s := kbfsmd.ServerError{Err: errors.New(st)}.ToStatus()
+		return &s
+	}
+	return wrapStatusError(err)
+}
+
+// wrapBlockError is the same for the block server (kbfsblock, 2700).
+func wrapBlockError(err error) any {
+	if st, ok := wrapStatusError(err).(string); ok {
+		s := kbfsblock.ServerError{Msg: st}.ToStatus()
+		return &s
+	}
+	return wrapStatusError(err)
 }

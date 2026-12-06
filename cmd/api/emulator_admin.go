@@ -609,8 +609,10 @@ func handleSeedEndangeredTLF(w http.ResponseWriter, r *http.Request) {
 // handleTeamMembers answers GET /__emulator/team_members?team_id=<id> with
 // the team's current roles as {"status":"ok","team_id":..,"roles":{"<uid>":
 // <role>}}, role numbers as keybase1.TeamRole (1=reader, 2=writer, 3=admin,
-// 4=owner, 5=bot, 6=restricted_bot), parent-team admins included as implicit
-// admins and removed members left out. ?tlf_id=<id> instead names a team
+// 4=owner, 5=bot, 6=restricted_bot), read from the team chain player state
+// (SigchainStore.TeamRoles): ancestor-team owners and admins included as
+// implicit admins, removed members and deleted teams left out, and
+// ptk_encryption_kid the newest per-team key's encryption KID. ?tlf_id=<id> instead names a team
 // folder: a team-backed TLF ID is the team ID with its last two bytes
 // replaced by epoch and type (kbfs/tlf.MakeIDFromTeam), so the team whose ID
 // shares the first 14 bytes is the folder's team; no match (or more than
@@ -648,16 +650,10 @@ func handleTeamMembers(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	roles := map[string]int{}
-	if sc != nil && teamID != "" {
-		for uid, role := range teamMemberRoles(sc, teamID, map[string]bool{}) {
-			if role != 0 {
-				roles[uid] = role
-			}
-		}
-	}
 	ptkKID := ""
 	if sc != nil && teamID != "" {
-		ptkKID = teamPTKEncryptionKID(sc, teamID)
+		roles = sc.TeamExplicitRoles(teamID)
+		ptkKID = sc.TeamPTKEncryptionKID(teamID)
 	}
 	writeAdminJSON(w, http.StatusOK, map[string]interface{}{
 		"status":             "ok",
@@ -665,36 +661,6 @@ func handleTeamMembers(w http.ResponseWriter, r *http.Request) {
 		"roles":              roles,
 		"ptk_encryption_kid": ptkKID,
 	})
-}
-
-// teamPTKEncryptionKID is the encryption KID of the team's newest per-team
-// key (body.team.per_team_key of its links), "" if none. The kbfs server
-// seals team folders' merkle leaves to it, which the daemon opens with the
-// team key (keybase1 TryDecryptWithTeamKey).
-func teamPTKEncryptionKID(sc *SigchainStore, teamID string) string {
-	kid, gen := "", 0
-	for _, link := range sc.TeamLinks(teamID) {
-		if link == nil || link.SigInner == "" {
-			continue
-		}
-		var parsed struct {
-			Body struct {
-				Team struct {
-					PerTeamKey *struct {
-						Generation    int    `json:"generation"`
-						EncryptionKID string `json:"encryption_kid"`
-					} `json:"per_team_key"`
-				} `json:"team"`
-			} `json:"body"`
-		}
-		if json.Unmarshal([]byte(link.SigInner), &parsed) != nil {
-			continue
-		}
-		if k := parsed.Body.Team.PerTeamKey; k != nil && k.EncryptionKID != "" && k.Generation >= gen {
-			kid, gen = k.EncryptionKID, k.Generation
-		}
-	}
-	return kid
 }
 
 // handleKBFSRoots answers POST /__emulator/kbfs_roots: the kbfs server

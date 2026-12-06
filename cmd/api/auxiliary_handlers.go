@@ -1026,16 +1026,80 @@ func handleEmailSendVerify(w http.ResponseWriter, r *http.Request, store *UserSt
 // generation, and returns OK. The next /login challenge will then
 // reflect the new generation.
 func handlePassphraseSign(w http.ResponseWriter, r *http.Request, store *UserStore, sessions *Sessions) {
-	username, ok := identifyCaller(r, store, sessions)
+	u, ok := identifyCallerUser(r, store, sessions)
 	if !ok {
 		writeEnvelope(w, http.StatusOK,
 			statusErr(SCBadSession, "BAD_SESSION", "passphrase/sign: unauthenticated"), nil)
 		return
 	}
-	if u, ok := store.ByUsername(username); ok {
-		_ = store.SetPassphraseGeneration(u.Username, u.PPGeneration+1)
+	body, _ := io.ReadAll(r.Body)
+	var payload struct {
+		PWH        string `json:"pwh"`
+		PDPKA5KID  string `json:"pdpka5_kid"`
+		Sig        string `json:"sig"`
+		SigningKID string `json:"signing_kid"`
 	}
+	_ = json.Unmarshal(body, &payload)
+	gen, err := verifyUpdatePassphraseProof(u, payload.Sig, payload.SigningKID, payload.PWH, payload.PDPKA5KID)
+	if err != nil {
+		writeEnvelope(w, http.StatusOK,
+			statusErr(SCKeyBadSig, "KEY_BAD_SIG", "passphrase/sign: "+err.Error()), nil)
+		return
+	}
+	// Same credential swap as passphrase/replace: the proof stands in for
+	// the old passphrase (the user forgot it but still holds a device).
+	u.PWHash = payload.PWH
+	u.PDPKA5KID = strings.TrimSpace(payload.PDPKA5KID)
+	u.PassphraseVerifier = ""
+	u.RandomPw = false
+	_ = store.SetPassphraseGeneration(u.Username, gen)
+	sessions.RevokeByUIDExcept(u.UID, r.Header.Get("X-Keybase-Session"))
 	writeEnvelope(w, http.StatusOK, statusOK(), nil)
+}
+
+// verifyUpdatePassphraseProof checks the forced passphrase update's proof
+// (engine/passphrase_change.go forceUpdatePassphrase,
+// libkb/kbsig.go UpdatePassphraseProof): a NaCl signature by one of u's
+// active signing keys over an update_passphrase_hash statement for u that
+// names exactly the posted pwh and pdpka5_kid and a generation above the
+// current one (so an old proof can't be replayed). Returns that generation.
+func verifyUpdatePassphraseProof(u *User, sig, signingKID, pwh, pdpka5KID string) (int, error) {
+	if sig == "" || pwh == "" || pdpka5KID == "" {
+		return 0, fmt.Errorf("sig, pwh and pdpka5_kid are required")
+	}
+	if signingKID == "" || !slicesContains(userSigningKIDs(u), signingKID) {
+		return 0, fmt.Errorf("signing_kid is not an active key of %s", u.Username)
+	}
+	nk, signed, _, err := kbcrypto.NaclVerifyAndExtract(sig)
+	if err != nil || nk == nil || nk.GetKID().String() != signingKID {
+		return 0, fmt.Errorf("signature does not verify under signing_kid")
+	}
+	var p struct {
+		Body struct {
+			Type string `json:"type"`
+			Key  struct {
+				UID string `json:"uid"`
+			} `json:"key"`
+			Update struct {
+				Hash      string `json:"hash"`
+				PDPKA5KID string `json:"pdpka5_kid"`
+				Gen       int    `json:"passphrase_generation"`
+			} `json:"update_passphrase_hash"`
+		} `json:"body"`
+	}
+	if json.Unmarshal(signed, &p) != nil || p.Body.Type != "update_passphrase_hash" {
+		return 0, fmt.Errorf("not an update_passphrase_hash statement")
+	}
+	if !strings.EqualFold(p.Body.Key.UID, u.UID) {
+		return 0, fmt.Errorf("statement is for another user")
+	}
+	if p.Body.Update.Hash != pwh || p.Body.Update.PDPKA5KID != strings.TrimSpace(pdpka5KID) {
+		return 0, fmt.Errorf("statement does not match the posted pwh and pdpka5_kid")
+	}
+	if p.Body.Update.Gen <= u.PPGeneration {
+		return 0, fmt.Errorf("passphrase generation %d is not newer than %d", p.Body.Update.Gen, u.PPGeneration)
+	}
+	return p.Body.Update.Gen, nil
 }
 
 // handlePassphraseReplace serves POST passphrase/replace
@@ -1063,6 +1127,7 @@ func handlePassphraseReplace(w http.ResponseWriter, r *http.Request, store *User
 		OldPDPKA4     string `json:"old_pdpka4"`
 		OldPDPKA5     string `json:"old_pdpka5"`
 		OldPassphrase string `json:"old_passphrase"`
+		NewPassphrase string `json:"new_passphrase"`
 	}
 	_ = json.Unmarshal(body, &payload)
 	u, ok := store.ByUsername(username)
@@ -1094,6 +1159,24 @@ func handlePassphraseReplace(w http.ResponseWriter, r *http.Request, store *User
 		writeEnvelope(w, http.StatusOK,
 			statusErr(SCBadLoginPassword, "BAD_LOGIN_PASSWORD", "bad passphrase"), nil)
 		return
+	}
+	if payload.PWH == "" && payload.NewPassphrase != "" {
+		// Website (simplified-shape) account: it has no client-side scrypt,
+		// so the new passphrase becomes a fresh server-side verifier, as at
+		// its signup, and replaces any pwh/PDPKA5 credential.
+		if len(payload.NewPassphrase) < 8 {
+			writeEnvelope(w, http.StatusOK, statusErr(SCInputError, "BAD_SIGNUP_PASSPHRASE",
+				"new passphrase must be at least 8 characters"), nil)
+			return
+		}
+		v, err := newPassphraseVerifier(payload.NewPassphrase)
+		if err != nil {
+			writeEnvelope(w, http.StatusOK, statusErr(SCGeneric, "GENERIC", err.Error()), nil)
+			return
+		}
+		u.PWHash, u.PDPKA5KID, u.PassphraseVerifier, u.RandomPw = "", "", v, false
+		_ = store.SetPassphraseGeneration(u.Username, u.PPGeneration+1)
+		sessions.RevokeByUIDExcept(u.UID, r.Header.Get("X-Keybase-Session"))
 	}
 	if payload.PWH != "" {
 		// Replace every passphrase credential: the new pwh, the new PDPKA5

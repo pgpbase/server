@@ -15,19 +15,14 @@ import (
 // roles from its chain, and a removed member drops out at once (kbfs relies
 // on that to revoke team-folder access).
 func TestTeamMembersRoute(t *testing.T) {
-	alice := "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-	bob := "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
-	teamID := "cccccccccccccccccccccccccccccc24"
-
-	sc := NewSigchainStore()
-	prev := activeSigchain.Load()
-	activeSigchain.Store(sc)
-	t.Cleanup(func() { activeSigchain.Store(prev) })
-
-	sc.Accept(&SigchainLink{
-		Type: "team.root", TeamID: teamID, Version: 2,
-		SigInner: `{"body":{"team":{"members":{"owner":["` + alice + `%1"],"reader":["` + bob + `%1"]}}}}`,
-	})
+	f := newPlayerFixture(t)
+	aKey, bKey := newTestSigKey(131), newTestSigKey(132)
+	aliceU := newTeamTestUser(f.users, "ralice", aKey)
+	bobU := newTeamTestUser(f.users, "rbob", bKey)
+	alice, bob := aliceU.UID, bobU.UID
+	teamID := rootTeamID("rteam")
+	f.expect(SCOk, "root", aKey, aliceU, f.link(aKey, aliceU, "team.root", teamID, map[string]any{"name": "rteam",
+		"members": map[string]any{"owner": []string{uv1(aliceU)}, "reader": []string{uv1(bobU)}}}))
 	h := emulatorAdminMux(NewUserStore(), NewTeamStore())
 
 	get := func(q string) (int, map[string]int) {
@@ -59,10 +54,7 @@ func TestTeamMembersRoute(t *testing.T) {
 		t.Fatalf("tlf_id of no team got %v, want none", roles)
 	}
 
-	sc.Accept(&SigchainLink{
-		Type: "team.change_membership", TeamID: teamID,
-		SigInner: `{"body":{"version":2,"team":{"members":{"none":["` + bob + `%1"]}}}}`,
-	})
+	f.expect(SCOk, "remove bob", aKey, aliceU, f.link(aKey, aliceU, "team.change_membership", teamID, members("none", bobU)))
 	if _, roles = get("?team_id=" + teamID); len(roles) != 1 || roles[alice] != 4 {
 		t.Fatalf("after removal got %v, want only alice", roles)
 	}

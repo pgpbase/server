@@ -71,6 +71,13 @@ type harness struct {
 	bobSock   string
 	aliceProc *proc
 	bobProc   *proc
+
+	// kbfsCAPEM is the self-signed certificate the kbfs server's block and
+	// md listeners present; kbfsfuse and the harness's own md RPCs trust it.
+	kbfsCAPEM []byte
+	// extraHomes is every KEYBASE_HOME startDaemon made, removed on a
+	// clean shutdown.
+	extraHomes []string
 }
 
 func newHarness(f cliFlags) *harness {
@@ -82,9 +89,10 @@ func newHarness(f cliFlags) *harness {
 }
 
 // startEmulators spawns the three emulator binaries (api, kbfs, chat) as
-// subprocesses with -no-tls so the daemon's devel-mode URIs match. State
-// goes to a per-test subdirectory under ./state/ so a wipe doesn't disturb
-// the default `make run` flow's state dirs.
+// subprocesses: api and chat with -no-tls so the daemon's devel-mode URIs
+// match, kbfs with TLS because libkbfs only dials TLS. State goes to a
+// per-test subdirectory under ./state/ so a wipe doesn't disturb the default
+// `make run` flow's state dirs.
 func (h *harness) startEmulators(ctx context.Context) error {
 	if err := os.MkdirAll(h.workDir, 0o755); err != nil {
 		return fmt.Errorf("mkdir logs: %w", err)
@@ -129,6 +137,19 @@ func (h *harness) startEmulators(ctx context.Context) error {
 	if bs := os.Getenv("BLOB_STORE"); bs != "" {
 		blobArgs = []string{"-blob-store", bs}
 	}
+	// libkbfs dials the block and md servers only over TLS
+	// (bserver_remote.go / mdserver_remote.go NewTLSConnectionWithDialable),
+	// so unlike api and chat the kbfs server listens with TLS here, on a
+	// certificate the harness makes and hands to each kbfsfuse.
+	certPath, keyPath := filepath.Join(kbfsState, "tls.crt"), filepath.Join(kbfsState, "tls.key")
+	caPEM, err := writeKBFSCert(certPath, keyPath)
+	if err != nil {
+		return fmt.Errorf("kbfs TLS cert: %w", err)
+	}
+	h.kbfsCAPEM = caPEM
+	if _, err := os.Stat(filepath.Join(bin, "kbfsfuse")); err != nil {
+		return fmt.Errorf("kbfsfuse not built at %s/kbfsfuse: %w (run `make bin/kbfsfuse`)", bin, err)
+	}
 	if err := h.spawn(ctx, "kbfs", filepath.Join(bin, "kbfs"), append([]string{
 		"-block-addr", ":" + portKBFSBlock,
 		"-md-addr", ":" + portKBFSMD,
@@ -136,7 +157,8 @@ func (h *harness) startEmulators(ctx context.Context) error {
 		// against (username -> tree -> file bytes). Off by default in the
 		// binary; the harness opts in so the scenario can drive it.
 		"-admin-addr", ":" + portKBFSAdmin,
-		"-no-tls",
+		"-cert", certPath,
+		"-key", keyPath,
 		"-state-dir", kbfsState,
 		// Session auth also checks the signing key belongs to the user.
 		"-api-url", "http://localhost:" + portAPI,
@@ -346,6 +368,9 @@ func (h *harness) shutdown(removeArtifacts bool) {
 		if h.bobHome != "" {
 			_ = os.RemoveAll(h.bobHome)
 		}
+		for _, d := range h.extraHomes {
+			_ = os.RemoveAll(d)
+		}
 		// Logs and state dirs are intentionally kept even on success for
 		// post-mortem; the caller can `make clean-integration` to wipe them.
 	}
@@ -370,81 +395,18 @@ func drainZombies() {
 }
 
 // spawnDaemons starts two `keybase service` instances (alice's "sender" and
-// bob's "receiver") under per-test KEYBASE_HOME directories. Sockets land
-// under $XDG_CACHE_HOME/keybase/keybased.sock — XDG_CACHE_HOME is set under
-// the same home dir so cleanup is one rm -rf.
+// bob's "receiver") under per-test KEYBASE_HOME directories, each with its
+// own KBFS process (see startDaemon). Sockets land under
+// $XDG_RUNTIME_DIR/keybase.devel/keybased.sock — XDG_RUNTIME_DIR is set
+// under the same home dir so cleanup is one rm -rf.
 func (h *harness) spawnDaemons(ctx context.Context) error {
-	for _, user := range []struct {
-		name string
-		home *string
-		sock *string
-		p    **proc
-	}{
-		{"alice", &h.aliceHome, &h.aliceSock, &h.aliceProc},
-		{"bob", &h.bobHome, &h.bobSock, &h.bobProc},
-	} {
-		dir, err := os.MkdirTemp("", "keybase-integ-"+user.name+"-*")
-		if err != nil {
-			return fmt.Errorf("tmpdir for %s: %w", user.name, err)
-		}
-		*user.home = dir
-		// In devel mode the daemon binds its socket to
-		// $XDG_RUNTIME_DIR/keybase.devel/keybased.sock (the ".devel" suffix
-		// comes from the run-mode constant — see go/libkb/socket_nix.go).
-		*user.sock = filepath.Join(dir, "run", "keybase.devel", "keybased.sock")
-		for _, sub := range []string{"config", "cache/keybase", "data", "run/keybase.devel"} {
-			if err := os.MkdirAll(filepath.Join(dir, sub), 0o700); err != nil {
-				return fmt.Errorf("mkdir %s: %w", filepath.Join(dir, sub), err)
-			}
-		}
-
-		// Build the daemon command. Pass -bserver/-mdserver explicitly
-		// because devel mode defaults to "memory" — see
-		// kbfs/libkbfs/init.go:166 (defaultBServer / defaultMDServer).
-		logPath := filepath.Join(h.workDir, "daemon-"+user.name+".log")
-		f, err := os.Create(logPath)
-		if err != nil {
-			return fmt.Errorf("daemon log %s: %w", logPath, err)
-		}
-		// --bserver/--mdserver belong to the kbfsfuse binary, not the main
-		// keybase daemon (`service`). KBFS would normally run as a separate
-		// process — we point at the kbfs server via env vars for now and
-		// leave the second-process spawn as TODO.
-		cmd := exec.CommandContext(ctx, h.f.keybaseBin,
-			"--debug",
-			"--run-mode=devel",
-			"--server="+h.apiURL(),
-			"service",
-		)
-		cmd.Env = append(os.Environ(),
-			"KEYBASE_HOME="+dir,
-			"KEYBASE_RUN_MODE=devel",
-			// Override devel-mode defaults to the harness's high-port range.
-			"KEYBASE_SERVER_URI="+h.apiURL(),
-			"KEYBASE_PUSH_SERVER_URI=fmprpc://localhost:"+portGregor,
-			// Add the api server's deterministic merkle-signing KID to the
-			// daemon's trust list (per libkb/env.go:1480 — overrides the
-			// hardcoded MerkleProdKIDs/MerkleTestKIDs). Computed in
-			// cmd/api/merkle.go::MerkleKIDHex.
-			"KEYBASE_MERKLE_KIDS="+emulatorMerkleKID,
-			"XDG_CONFIG_HOME="+filepath.Join(dir, "config"),
-			"XDG_CACHE_HOME="+filepath.Join(dir, "cache"),
-			"XDG_DATA_HOME="+filepath.Join(dir, "data"),
-			"XDG_RUNTIME_DIR="+filepath.Join(dir, "run"),
-		)
-		cmd.Stdout = f
-		cmd.Stderr = f
-		cmd.SysProcAttr = procAttr()
-		if err := cmd.Start(); err != nil {
-			_ = f.Close()
-			return fmt.Errorf("start daemon %s: %w", user.name, err)
-		}
-		log.Printf("integration-test: spawned daemon-%s pid=%d home=%s sock=%s",
-			user.name, cmd.Process.Pid, dir, *user.sock)
-		*user.p = &proc{name: "daemon-" + user.name, cmd: cmd, log: f}
-		h.procs = append(h.procs, *user.p)
+	var err error
+	if h.aliceHome, h.aliceSock, h.aliceProc, err = h.startDaemon(ctx, "alice"); err != nil {
+		return err
 	}
-
+	if h.bobHome, h.bobSock, h.bobProc, err = h.startDaemon(ctx, "bob"); err != nil {
+		return err
+	}
 	// Wait for both sockets to appear.
 	waitCtx, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
@@ -454,6 +416,104 @@ func (h *harness) spawnDaemons(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// daemonEnv is the environment one user's `keybase service` and kbfsfuse
+// share: a private KEYBASE_HOME and XDG dirs under dir, and the harness's
+// api / gregor endpoints.
+func (h *harness) daemonEnv(dir string) []string {
+	return append(os.Environ(),
+		"KEYBASE_HOME="+dir,
+		"KEYBASE_RUN_MODE=devel",
+		// Override devel-mode defaults to the harness's high-port range.
+		"KEYBASE_SERVER_URI="+h.apiURL(),
+		"KEYBASE_PUSH_SERVER_URI=fmprpc://localhost:"+portGregor,
+		// Add the api server's deterministic merkle-signing KID to the
+		// daemon's trust list (per libkb/env.go:1480 — overrides the
+		// hardcoded MerkleProdKIDs/MerkleTestKIDs). Computed in
+		// cmd/api/merkle.go::MerkleKIDHex.
+		"KEYBASE_MERKLE_KIDS="+emulatorMerkleKID,
+		"XDG_CONFIG_HOME="+filepath.Join(dir, "config"),
+		"XDG_CACHE_HOME="+filepath.Join(dir, "cache"),
+		"XDG_DATA_HOME="+filepath.Join(dir, "data"),
+		"XDG_RUNTIME_DIR="+filepath.Join(dir, "run"),
+	)
+}
+
+// startDaemon starts one user's `keybase service` under a fresh
+// KEYBASE_HOME, plus the KBFS process that serves its `keybase fs`
+// (SimpleFS) calls. The service itself has no KBFS: it forwards SimpleFS
+// RPCs to a connected KBFS client (go/service/simplefs.go), which is
+// kbfsfuse, here run with -mount-type=none (no FUSE needed) against the
+// kbfs server's block and md listeners. libkbfs always dials those over
+// TLS, so it is handed the harness CA (KEYBASE_TEST_ROOT_CERT_PEM,
+// kbfscrypto.GetRootCerts). The caller waits for the returned socket.
+func (h *harness) startDaemon(ctx context.Context, name string) (home, sock string, p *proc, err error) {
+	dir, err := os.MkdirTemp("", "keybase-integ-"+name+"-*")
+	if err != nil {
+		return "", "", nil, fmt.Errorf("tmpdir for %s: %w", name, err)
+	}
+	h.extraHomes = append(h.extraHomes, dir)
+	// In devel mode the daemon binds its socket to
+	// $XDG_RUNTIME_DIR/keybase.devel/keybased.sock (the ".devel" suffix
+	// comes from the run-mode constant — see go/libkb/socket_nix.go).
+	sock = filepath.Join(dir, "run", "keybase.devel", "keybased.sock")
+	for _, sub := range []string{"config", "cache/keybase", "data", "run/keybase.devel", "mnt"} {
+		if err := os.MkdirAll(filepath.Join(dir, sub), 0o700); err != nil {
+			return "", "", nil, fmt.Errorf("mkdir %s: %w", filepath.Join(dir, sub), err)
+		}
+	}
+	env := h.daemonEnv(dir)
+
+	logPath := filepath.Join(h.workDir, "daemon-"+name+".log")
+	f, err := os.Create(logPath)
+	if err != nil {
+		return "", "", nil, fmt.Errorf("daemon log %s: %w", logPath, err)
+	}
+	cmd := exec.CommandContext(ctx, h.f.keybaseBin,
+		"--debug",
+		"--run-mode=devel",
+		"--server="+h.apiURL(),
+		"service",
+	)
+	cmd.Env = env
+	cmd.Stdout = f
+	cmd.Stderr = f
+	cmd.SysProcAttr = procAttr()
+	if err := cmd.Start(); err != nil {
+		_ = f.Close()
+		return "", "", nil, fmt.Errorf("start daemon %s: %w", name, err)
+	}
+	log.Printf("integration-test: spawned daemon-%s pid=%d home=%s sock=%s",
+		name, cmd.Process.Pid, dir, sock)
+	p = &proc{name: "daemon-" + name, cmd: cmd, log: f}
+	h.procs = append(h.procs, p)
+
+	// KBFS for this user. 127.0.0.1 rather than localhost, matching
+	// scripts/kb-client.sh.
+	kbfsLog := filepath.Join(h.workDir, "kbfsfuse-"+name+".log")
+	kf, err := os.Create(kbfsLog)
+	if err != nil {
+		return "", "", nil, fmt.Errorf("kbfsfuse log %s: %w", kbfsLog, err)
+	}
+	kcmd := exec.CommandContext(ctx, filepath.Join(h.f.repoRoot, "bin", "kbfsfuse"),
+		"-debug",
+		"-mount-type=none",
+		"-bserver=127.0.0.1:"+portKBFSBlock,
+		"-mdserver=127.0.0.1:"+portKBFSMD,
+		filepath.Join(dir, "mnt"),
+	)
+	kcmd.Env = append(env, "KEYBASE_TEST_ROOT_CERT_PEM="+string(h.kbfsCAPEM))
+	kcmd.Stdout = kf
+	kcmd.Stderr = kf
+	kcmd.SysProcAttr = procAttr()
+	if err := kcmd.Start(); err != nil {
+		_ = kf.Close()
+		return "", "", nil, fmt.Errorf("start kbfsfuse %s: %w", name, err)
+	}
+	log.Printf("integration-test: spawned kbfsfuse-%s pid=%d", name, kcmd.Process.Pid)
+	h.procs = append(h.procs, &proc{name: "kbfsfuse-" + name, cmd: kcmd, log: kf})
+	return dir, sock, p, nil
 }
 
 // waitSocket polls until the given Unix socket file exists and a connection

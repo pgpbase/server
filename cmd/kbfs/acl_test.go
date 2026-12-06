@@ -373,6 +373,34 @@ func TestACLTeamFolder(t *testing.T) {
 	wantOK(t, "demoted writer still reads", e.getBlock(&alice, id))
 }
 
+// TestACLTeamFolderAllocatedByHandle: a team with no TLF ID yet. The
+// daemon looks /keybase/team/t up by handle, this server mints a random
+// single-team folder ID for it, and the team's writer puts the first MD
+// there. That put was refused ("was not made from team") because only IDs
+// made with tlf.MakeIDFromTeam were accepted, so a real daemon's first
+// write to a team folder never landed.
+func TestACLTeamFolderAllocatedByHandle(t *testing.T) {
+	e := newACLEnv(t)
+	alice, eve := newACLUser(1, "alice"), newACLUser(3, "eve")
+	team := keybase1.TeamID("0123456789abcdef0123456789abcd24")
+	other := keybase1.TeamID("fedcba9876543210fedcba9876543224")
+	e.teams.set(team, alice.uid, keybase1.TeamRole_WRITER)
+	e.teams.set(other, eve.uid, keybase1.TeamRole_OWNER)
+	w := []keybase1.UserOrTeamID{team.AsUserOrTeam()}
+
+	id, err := e.idForHandle(&alice, e.handle(w, nil))
+	wantOK(t, "team writer looks the team folder up by handle", err)
+	if tid, err := tlf.ParseID(id); err != nil || tid.Type() != tlf.SingleTeam {
+		t.Fatalf("allocated folder %q is not a single-team folder (%v)", id, err)
+	}
+	// The ID is bound to team: eve's team may not take it over.
+	if err := e.mdConn(&eve).PutMetadata(context.Background(), e.putArg(eve, id, []keybase1.UserOrTeamID{other.AsUserOrTeam()}, nil, 1)); err == nil {
+		t.Fatal("another team's owner bound a folder allocated for team")
+	}
+	wantOK(t, "team writer puts first MD in the allocated folder", e.mdConn(&alice).PutMetadata(context.Background(), e.putArg(alice, id, w, nil, 1)))
+	wantOK(t, "team writer puts the next MD", e.mdConn(&alice).PutMetadata(context.Background(), e.putArg(alice, id, w, nil, 2)))
+}
+
 // TestACLUnknownFolder: a folder ID nobody allocated (no MD, no handle, no
 // team) can be read (it is empty) but not written.
 func TestACLUnknownFolder(t *testing.T) {

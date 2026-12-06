@@ -333,7 +333,7 @@ func (e errBadMD) Error() string { return e.reason }
 // the head. The first MD of a folder establishes its members: the putter
 // must be a writer of the handle the MD describes and of the handle the
 // folder ID was allocated for, and a team folder's ID must have been made
-// from that team's ID.
+// from that team's ID or allocated here for a handle of that team.
 func (a *folderACL) canPut(folderID string, uid keybase1.UID, kid keybase1.KID, rmds *kbfsmd.RootMetadataSigned, postedW, postedR keybase1.KeyBundle) error {
 	if uid == "" {
 		return fmt.Errorf("%w: not authenticated", errDenied)
@@ -387,10 +387,17 @@ func (a *folderACL) canPut(folderID string, uid keybase1.UID, kid keybase1.KID, 
 		return fmt.Errorf("%w: %s is not a writer of the folder its first MD describes", errDenied, uid)
 	}
 	if nm.team != "" {
-		if match, _, err := rmds.MD.TlfID().GetEpochFromTeamTLF(nm.team); err != nil || !match {
-			return errBadMD{fmt.Sprintf("folder %s was not made from team %s", folderID, nm.team)}
+		if match, _, err := rmds.MD.TlfID().GetEpochFromTeamTLF(nm.team); err == nil && match {
+			return nil
 		}
-		return nil
+		// Or this server allocated the folder for a handle backed by the
+		// same team (getMetadata by handle mints a random ID for a team
+		// handle, as MDServerMemory.getHandleID does; a /keybase/team/t
+		// folder whose team has no TLF ID yet gets one that way).
+		if rm, ok := a.registeredMembers(folderID); ok && rm.team == nm.team {
+			return nil
+		}
+		return errBadMD{fmt.Sprintf("folder %s was not made from team %s", folderID, nm.team)}
 	}
 	rm, ok := a.registeredMembers(folderID)
 	if !ok {

@@ -15,11 +15,11 @@ That target:
 3. Stops any prior emulators started by `make run`.
 4. Runs `./bin/integration-test`, which:
    - Verifies the upstream worktree's HEAD matches `cmd/integration-test/upstream_pin.txt` (currently `59b24b9c83`).
-   - Spawns the three emulator binaries with `-no-tls` flags (devel mode uses `fmprpc://` not `fmprpc+tls://`) into `./logs/integration-test/`.
+   - Spawns the three emulator binaries into `./logs/integration-test/`: api and chat with `-no-tls` (devel mode uses `fmprpc://` not `fmprpc+tls://`), kbfs with TLS on a certificate the harness makes (libkbfs only dials the block/md servers over TLS).
    - Polls every TCP port + an api server HTTP probe for readiness.
    - Seeds alice + bob devices via `POST /__emulator/seed_device`.
-   - Spawns two `keybase service` instances under per-test `KEYBASE_HOME` tmp dirs.
-   - Drives `keybase oneshot`, `keybase simplefs write`, `keybase chat send` as alice.
+   - Spawns two `keybase service` instances under per-test `KEYBASE_HOME` tmp dirs, each with its own `kbfsfuse -mount-type=none` (the service forwards `keybase fs` / SimpleFS calls to it) trusting the harness CA via `KEYBASE_TEST_ROOT_CERT_PEM`.
+   - Drives `keybase oneshot`, `keybase fs write`, `keybase chat send` as alice.
    - Verifies push to bob via `GET /__emulator/broker_state` on chat server.
    - Tears everything down on success; keeps `./logs/integration-test/` + the per-test homes on failure for forensics.
 
@@ -33,7 +33,7 @@ UPSTREAM_ROOT=/path/to/client make test-integration
 
 Mixed CLI + RPC, with a hard division:
 
-- **CLI** drives the verbs a user actually types: `login`, `simplefs write`, `chat send`. These are the contract being demonstrated — they go through `exec.Command("keybase", …)` in `cli.go`.
+- **CLI** drives the verbs a user actually types: `login`, `fs write`, `chat send`. These are the contract being demonstrated — they go through `exec.Command("keybase", …)` in `cli.go`.
 - **RPC** over the daemon's Unix socket (`$XDG_CACHE_HOME/keybase/keybased.sock`) drives assertions and tight-loop waits — typed `chat1.LocalClient` / `keybase1.LoginClient` instead of scraping CLI text. (Not yet built in this iteration — TODO in `scenario_login_chat_push.go`.)
 
 The split exists because parsing human-formatted CLI output for assertions is the brittlest possible substrate; typed RPC clients are already on disk via the `replace` directive in `go.mod`.
@@ -68,7 +68,7 @@ The harness gets the daemon through the following chain successfully:
    - `oneshot → checkLogin → sesscheck 200` ✓
    - `oneshot → commitLoginChanges → ok` ✓
    - `keybase status --json` → `"Username": "alice", "LoggedIn": true, "SessionIsValid": true` ✓ ✓ ✓
-   - `keybase simplefs write /keybase/private/alice/integ.txt` ✓
+   - `keybase fs write /keybase/private/alice/integ.txt` ✓ (there is no `simplefs` verb: until the harness ran kbfsfuse it was a no-op printing "No help topic"; `scenario_kbfs_access.go` now checks folder access across alice, bob and carol)
    - `keybase chat send alice,bob` partially:
      - `team/implicit.json` ✓ (returns `SC_TEAM_READ_ERROR` 2623 — daemon decides to create)
      - `LookupOrCreateImplicitTeam → CreateImplicitTeam → ok` ✓ (precheck passes thanks to per_user_key links, so alice has a PUK and becomes the team owner)
@@ -93,7 +93,7 @@ The unblock is *Eldest-link synthesis*: return one real signed `eldest` sigchain
 
 So the integration test now stops at sigchain validation — the same fundamental boundary the README has always called out. Earlier blocks (merkle/root, missing fields, wrong response shapes) have all been resolved. Steps that would follow once sigchain is unblocked:
 
-5. `simplefs write` — KBFS path. The daemon's `keybase service` doesn't actually serve KBFS; the upstream architecture has a separate `kbfsfuse` process. The harness today only spawns `keybase service`, so KBFS-write would need a second-process spawn (TODO).
+5. `fs write` — KBFS path. The daemon's `keybase service` doesn't serve KBFS itself; the harness runs a `kbfsfuse -mount-type=none` per daemon.
 6. `chat send` — chat is served via `keybase service`; routes through gregor connection to chat server's chat.1.remote (now registered on the gregor port).
 7. Push verification two ways (broker_state oracle + `chat api-listen` on bob).
 
@@ -114,6 +114,5 @@ So the integration test now stops at sigchain validation — the same fundamenta
 - The `oneshot` CLI invocation uses a dummy paper-key phrase. Once merkle is unblocked, the daemon will still want a real device key to bind the session — `seed_device` registers the public KIDs but the daemon needs to sign with the matching private key.
 - The "receiver via `chat api-listen`" verification is a planned follow-up; today the test verifies push delivery solely via the chat server broker_state admin oracle.
 - The pin-check is exact-prefix string compare, not a real git ancestry check. Suitable for "did the worktree drift?" not for "is this a descendant of the pinned commit."
-- The KBFS path needs a second-process spawn (`kbfsfuse`) — not just `keybase service`.
 
 These are all real, expected limits — not hidden defects. The harness's value today is precisely that it surfaces each failure with a clear, actionable next step rather than pretending to pass.

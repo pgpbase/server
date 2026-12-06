@@ -2084,8 +2084,8 @@ func runCliSurfaceBatch(ctx context.Context, h *harness, teamID, teamName string
 	}
 	log.Printf("scenario: kbfs/pseudonym/put → kbfs/pseudonym/get round-trips stored {tlf_name, tlf_id, tlf_key_gen, hmac_key}")
 
-	// Step 492: passphrase/sign + passphrase/replace POSTs both
-	// bump the user's passphrase_generation counter, surfaced via
+	// Step 492: passphrase/sign without a proof is refused and
+	// passphrase/replace bumps the user's passphrase_generation, surfaced via
 	// /user/lookup?usernames=…&fields=basics. Step 473 already
 	// asserted passphrase/replace's RandomPw flip; the PPGen bump
 	// half of the same handler — and the entire passphrase/sign
@@ -2098,7 +2098,7 @@ func runCliSurfaceBatch(ctx context.Context, h *harness, teamID, teamName string
 	if err := probePassphraseGenerationBump(pgCtx, h.apiURL()); err != nil {
 		return fmt.Errorf("passphrase_generation bump probe: %w", err)
 	}
-	log.Printf("scenario: passphrase/sign + passphrase/replace POSTs bump passphrase_generation surfaced by /user/lookup")
+	log.Printf("scenario: proof-less passphrase/sign refused; passphrase/replace bumps passphrase_generation surfaced by /user/lookup")
 
 	// Step 493: selfcheck POST returns logout:true for a revoked
 	// device, false for an active one. Closes the dormant pair
@@ -7938,19 +7938,20 @@ func probePassphraseGenerationBump(ctx context.Context, apiURL string) error {
 		return fmt.Errorf("pre: expected passphrase_generation:1, got %d", gen)
 	}
 
-	// (b) POST /passphrase/sign → gen=2.
-	if err := postFormWithSession(ctx, apiURL+"/_/api/1.0/passphrase/sign.json", sess, url.Values{}); err != nil {
-		return fmt.Errorf("POST passphrase/sign: %w", err)
+	// (b) POST /passphrase/sign without a device-signed
+	// update_passphrase_hash proof → refused, gen stays 1.
+	if err := postFormWithSession(ctx, apiURL+"/_/api/1.0/passphrase/sign.json", sess, url.Values{}); err == nil {
+		return fmt.Errorf("POST passphrase/sign without a proof was accepted")
 	}
 	gen, err = getGen("post-sign")
 	if err != nil {
 		return err
 	}
-	if gen != 2 {
-		return fmt.Errorf("post-sign: expected passphrase_generation:2, got %d", gen)
+	if gen != 1 {
+		return fmt.Errorf("post-sign: expected passphrase_generation:1 (refused), got %d", gen)
 	}
 
-	// (c) POST /passphrase/replace with pwh → gen=3.
+	// (c) POST /passphrase/replace with pwh → gen=2.
 	body := fmt.Sprintf(`{"pwh":"%s","old_passphrase":"hunter2hunter2"}`, strings.Repeat("ab", 32))
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
 		apiURL+"/_/api/1.0/passphrase/replace.json", strings.NewReader(body))
@@ -7968,11 +7969,11 @@ func probePassphraseGenerationBump(ctx context.Context, apiURL string) error {
 	if err != nil {
 		return err
 	}
-	if gen != 3 {
-		return fmt.Errorf("post-replace: expected passphrase_generation:3, got %d", gen)
+	if gen != 2 {
+		return fmt.Errorf("post-replace: expected passphrase_generation:2, got %d", gen)
 	}
 
-	// (d) POST /passphrase/replace with empty pwh → no-op, gen stays 3.
+	// (d) POST /passphrase/replace with empty pwh → no-op, gen stays 2.
 	emptyReq, err := http.NewRequestWithContext(ctx, http.MethodPost,
 		apiURL+"/_/api/1.0/passphrase/replace.json", strings.NewReader(`{"pwh":""}`))
 	if err != nil {
@@ -7989,8 +7990,8 @@ func probePassphraseGenerationBump(ctx context.Context, apiURL string) error {
 	if err != nil {
 		return err
 	}
-	if gen != 3 {
-		return fmt.Errorf("post-replace-empty: expected passphrase_generation:3 (no-op), got %d", gen)
+	if gen != 2 {
+		return fmt.Errorf("post-replace-empty: expected passphrase_generation:2 (no-op), got %d", gen)
 	}
 	return nil
 }
@@ -12761,12 +12762,12 @@ func probeDeviceUpdateRegistersDevice(ctx context.Context, apiURL string) error 
 //
 //	(a) signup + login → sess; GET /me reads {me:{basics:
 //	    {username, passphrase_generation, eldest_seqno}, id}};
-//	(b) POST /check_pwh with pdpka4="<msgpack-blob>" → returns
+//	(b) POST /check_pwh with the right passphrase → returns the
 //	    same me envelope shape (username + UID match GET /me's
 //	    values); the handler emits buildMeBody(user) under the
 //	    "me" key just like /me does;
-//	(c) POST /check_pwh with pdpka5="<msgpack-blob>" → same
-//	    success envelope (proves the either-or pdpka4|pdpka5 branch);
+//	(c) made-up pdpka4 / pdpka5 or a wrong passphrase → 204
+//	    BAD_LOGIN_PASSWORD with no me envelope;
 //	(d) error branches:
 //	      - POST without pdpka4 OR pdpka5 → 219/INPUT_ERROR
 //	        "check_pwh requires pdpka4 or pdpka5";
@@ -12853,40 +12854,45 @@ func probeCheckPwhEnvelope(ctx context.Context, apiURL string) error {
 		return env, nil
 	}
 
-	// (b) happy path: pdpka4 → matches /me envelope.
-	pdpka4OK, err := postCheck("pdpka4", url.Values{
-		"pdpka4": []string{"emulator-msgpack-blob"},
+	// (b) happy path: the right passphrase (this website-shape account
+	// holds a server-side verifier) → matches /me envelope.
+	pdpka4OK, err := postCheck("passphrase", url.Values{
+		"passphrase": []string{"hunter2hunter2"},
 	}, true, "")
 	if err != nil {
 		return err
 	}
 	if pdpka4OK.Status.Code != 0 {
-		return fmt.Errorf("pdpka4: expected OK, got code=%d name=%s",
+		return fmt.Errorf("passphrase: expected OK, got code=%d name=%s",
 			pdpka4OK.Status.Code, pdpka4OK.Status.Name)
 	}
 	if pdpka4OK.Me.Basics.Username != name {
-		return fmt.Errorf("pdpka4: me.username=%q, want %q", pdpka4OK.Me.Basics.Username, name)
+		return fmt.Errorf("passphrase: me.username=%q, want %q", pdpka4OK.Me.Basics.Username, name)
 	}
 	if pdpka4OK.Me.ID != wantUID {
-		return fmt.Errorf("pdpka4: me.id=%q, want %q (match GET /me)", pdpka4OK.Me.ID, wantUID)
+		return fmt.Errorf("passphrase: me.id=%q, want %q (match GET /me)", pdpka4OK.Me.ID, wantUID)
 	}
 	if pdpka4OK.Me.Basics.PassphraseGeneration != getMe.Me.Basics.PassphraseGeneration {
-		return fmt.Errorf("pdpka4: me.basics.passphrase_generation=%d, want %d (match GET /me)",
+		return fmt.Errorf("passphrase: me.basics.passphrase_generation=%d, want %d (match GET /me)",
 			pdpka4OK.Me.Basics.PassphraseGeneration, getMe.Me.Basics.PassphraseGeneration)
 	}
 
-	// (c) happy path: pdpka5 → same shape (either-or branch).
-	pdpka5OK, err := postCheck("pdpka5", url.Values{
-		"pdpka5": []string{"emulator-msgpack-blob-pdpka5"},
-	}, true, "")
-	if err != nil {
-		return err
-	}
-	if pdpka5OK.Status.Code != 0 {
-		return fmt.Errorf("pdpka5: expected OK, got code=%d", pdpka5OK.Status.Code)
-	}
-	if pdpka5OK.Me.Basics.Username != name {
-		return fmt.Errorf("pdpka5: me.username=%q, want %q", pdpka5OK.Me.Basics.Username, name)
+	// (c) no real proof → BAD_LOGIN_PASSWORD (204) and no me envelope:
+	// made-up pdpka4/pdpka5 (the account has no PDPKA key) or the wrong
+	// passphrase. A session alone doesn't confirm the passphrase.
+	for _, bad := range []url.Values{
+		{"pdpka4": []string{"emulator-msgpack-blob"}},
+		{"pdpka5": []string{"emulator-msgpack-blob-pdpka5"}},
+		{"passphrase": []string{"not-the-passphrase"}},
+	} {
+		env, err := postCheck("bad-proof", bad, true, "")
+		if err != nil {
+			return err
+		}
+		if env.Status.Code != 204 || env.Me.Basics.Username != "" {
+			return fmt.Errorf("bad proof %v: expected 204 with no me envelope, got code=%d name=%s username=%q",
+				bad, env.Status.Code, env.Status.Name, env.Me.Basics.Username)
+		}
 	}
 
 	// (d) missing both pdpka fields → INPUT_ERROR.

@@ -406,9 +406,11 @@ func handleTeamTeamEKBox(w http.ResponseWriter, r *http.Request, users *UserStor
 }
 
 // handleTeamMemberEKs serves GET team/member_eks?team_id=… → {sigs: map[UID]string}.
-// Returns the latest user_ek statement for each team member that has one
-// published. Daemon-side fetchTeamMemberStatements (ephemeral/team_ek.go:496)
-// uses this to know which members to box the new teamEK seed for.
+// Returns the latest user_ek statement for each team EK recipient (explicit
+// members other than restricted bots, SigchainStore.TeamEKRecipients) that
+// has one published. Daemon-side fetchTeamMemberStatements
+// (ephemeral/team_ek.go:496) uses this to know which members to box the new
+// teamEK seed for, and drops any UID that is not an explicit member.
 func handleTeamMemberEKs(w http.ResponseWriter, r *http.Request, users *UserStore, _ *Sessions, _ *TeamStore) {
 	teamID := r.URL.Query().Get("team_id")
 	sigs := map[string]string{}
@@ -416,7 +418,7 @@ func handleTeamMemberEKs(w http.ResponseWriter, r *http.Request, users *UserStor
 		ek := ekFromCtx(r.Context())
 		sigchain := sigchainFromCtx(r.Context())
 		if ek != nil && sigchain != nil {
-			for _, uid := range sigchain.TeamMembers(teamID) {
+			for _, uid := range sigchain.TeamEKRecipients(teamID) {
 				if sig := ek.UserEKSig(uid); sig != "" {
 					sigs[uid] = sig
 				}
@@ -1326,6 +1328,10 @@ func handleTeamGet(w http.ResponseWriter, r *http.Request, users *UserStore, ses
 		subteamReaderFlag = true
 	} else if stored, ok := sigchain.TeamBox(teamID, callerUID); ok {
 		teamBox = stored.AsJSON()
+	} else if !isCurrentMember && len(sigchain.TeamLinks(teamID)) > 0 {
+		// A non-member of a real (chain-backed) team gets the chain but no
+		// key material, as upstream: no box and no reader key masks.
+		teamBox = nil
 	} else {
 		recipientPub := perUserEncPublic(callerUsername)
 		synth, err := sealTeamBox(teamID, recipientPub, userPerUserKeyLinkSeqno)
@@ -1352,6 +1358,10 @@ func handleTeamGet(w http.ResponseWriter, r *http.Request, users *UserStore, ses
 	// is the base64 prevKeySealedEncoded. Daemon expects strings (not
 	// {nonce, ctext} objects) because prevKeySealedEncoded is a string
 	// alias upstream (teams/keys.go:343).
+	readerKeyMasks := []map[string]interface{}{}
+	if teamBox != nil || subteamReaderFlag || isCurrentMember || len(sigchain.TeamLinks(teamID)) == 0 {
+		readerKeyMasks = teamReaderKeyMasks(teamID, sigchain.MaxTeamPTKGeneration(teamID))
+	}
 	var prevsBody interface{} = nil
 	if prevs := sigchain.TeamPrevs(teamID); len(prevs) > 0 {
 		prevsBody = prevs
@@ -1363,7 +1373,7 @@ func handleTeamGet(w http.ResponseWriter, r *http.Request, users *UserStore, ses
 		"subteam_reader":        subteamReaderFlag,
 		"box":                   teamBox,
 		"prevs":                 prevsBody,
-		"reader_key_masks":      teamReaderKeyMasks(teamID, sigchain.MaxTeamPTKGeneration(teamID)),
+		"reader_key_masks":      readerKeyMasks,
 		"showcase":              renderTeamShowcase(teamShowcases.get(teamID)),
 		"legacy_tlf_upgrade":    []interface{}{},
 		"hidden":                []interface{}{},
@@ -3038,9 +3048,9 @@ func handleCheckPwh(w http.ResponseWriter, r *http.Request, users *UserStore, se
 		return
 	}
 	_ = r.ParseForm()
-	if r.FormValue("pdpka4") == "" && r.FormValue("pdpka5") == "" {
+	if r.FormValue("pdpka4") == "" && r.FormValue("pdpka5") == "" && r.FormValue("passphrase") == "" {
 		writeEnvelope(w, http.StatusOK,
-			statusErr(SCInputError, "INPUT_ERROR", "check_pwh requires pdpka4 or pdpka5"), nil)
+			statusErr(SCInputError, "INPUT_ERROR", "check_pwh requires pdpka4, pdpka5 or passphrase"), nil)
 		return
 	}
 	user, ok := users.ByUID(sess.UID)
@@ -3049,7 +3059,18 @@ func handleCheckPwh(w http.ResponseWriter, r *http.Request, users *UserStore, se
 			statusErr(SCBadSession, "BAD_SESSION", "user gone"), nil)
 		return
 	}
-	if attempted, valid := verifyPDPKA(r, user, sessions); attempted && !valid {
+	// Same rule as login: a website account proves its passphrase against
+	// the server-side verifier, and an account with any passphrase
+	// credential must prove it (a session alone is not enough; the website
+	// uses this to confirm account deletion).
+	attempted, valid := verifyPDPKA(r, user, sessions)
+	if !attempted && user.PassphraseVerifier != "" && r.FormValue("passphrase") != "" {
+		attempted, valid = true, checkPassphraseVerifier(user.PassphraseVerifier, r.FormValue("passphrase"))
+	}
+	if !attempted && hasPassphraseCredential(user) {
+		attempted, valid = true, false
+	}
+	if attempted && !valid {
 		writeEnvelope(w, http.StatusOK,
 			statusErr(SCBadLoginPassword, "BAD_LOGIN_PASSWORD", "check_pwh: pdpka verification failed"), nil)
 		return

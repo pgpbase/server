@@ -10,14 +10,12 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
-	"net"
 	"net/http"
 	"time"
 
 	"github.com/keybase/client/go/kbfs/kbfscodec"
 	"github.com/keybase/client/go/kbfs/kbfsmd"
 	keybase1 "github.com/keybase/client/go/protocol/keybase1"
-	"github.com/keybase/go-framed-msgpack-rpc/rpc"
 )
 
 // probeKBFSMerkleRoot (Step 4a): the kbfs server builds its KBFS merkle
@@ -27,17 +25,20 @@ import (
 // serves. The probe waits for the private root, checks it decodes as the
 // daemon decodes it and is the root kbfs serves from getMerkleRootLatest,
 // then has alice's daemon load a user (`keybase id alice`), which fetches
-// and verifies a signed main root carrying it. (The harness daemons'
-// `simplefs write` does not reach the md server within the scenario, so
-// the tree may still be the empty one kbfs builds at start; folder leaves
-// and findNextMD paths are covered by cmd/kbfs/merkle_test.go.)
+// and verifies a signed main root carrying it. The root must not be the
+// empty tree: Step 4's write, flushed from alice's KBFS journal, put
+// alice's private folder in it.
 func probeKBFSMerkleRoot(ctx context.Context, h *harness) error {
-	ctx, cancel := context.WithTimeout(ctx, 60*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 	codec := kbfscodec.NewMsgpack()
+	empty, err := emptyKBFSTreeHash(ctx)
+	if err != nil {
+		return err
+	}
 	var root kbfsmd.MerkleRoot
 	var rootBytes []byte
-	deadline := time.Now().Add(30 * time.Second)
+	deadline := time.Now().Add(50 * time.Second)
 	for {
 		raw, err := mainRootKBFSPrivate(ctx, h)
 		if err == nil && len(raw) > 0 {
@@ -45,13 +46,14 @@ func probeKBFSMerkleRoot(ctx context.Context, h *harness) error {
 			if err := codec.Decode(raw, &r); err != nil {
 				return fmt.Errorf("body.kbfs.private does not decode as a kbfsmd.MerkleRoot: %w", err)
 			}
-			if r.SeqNo >= 1 {
+			if r.SeqNo >= 1 && !bytes.Equal(r.Hash, empty) {
 				root, rootBytes = r, raw
 				break
 			}
+			err = fmt.Errorf("main root carries KBFS private root %d, still the empty tree", r.SeqNo)
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("no KBFS private root in the main merkle root after 30s (last error %v)", err)
+			return fmt.Errorf("no non-empty KBFS private root in the main merkle root after 50s (last error %v)", err)
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
@@ -62,13 +64,11 @@ func probeKBFSMerkleRoot(ctx context.Context, h *harness) error {
 	// The kbfs server's own latest private root (anonymous call; the
 	// merkle roots need no session) must be what the main root carries,
 	// or a later one.
-	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", "localhost:"+portKBFSMD)
+	md, done, err := h.kbfsMDClient(ctx)
 	if err != nil {
 		return err
 	}
-	defer conn.Close()
-	xp := rpc.NewTransport(conn, rpc.NewSimpleLogFactory(nil, nil), nil, nil, rpc.DefaultMaxFrameLength)
-	md := keybase1.MetadataClient{Cli: rpc.NewClient(xp, nil, nil)}
+	defer done()
 	latest, err := md.GetMerkleRootLatest(ctx, keybase1.MerkleTreeID_KBFS_PRIVATE)
 	if err != nil {
 		return fmt.Errorf("kbfs getMerkleRootLatest: %w", err)

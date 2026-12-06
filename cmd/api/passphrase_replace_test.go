@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 )
@@ -135,5 +136,71 @@ func TestMeMakeLoginSession(t *testing.T) {
 	}
 	if out.Me.PDPKAKeys["5"] != pub.GetKID().String() {
 		t.Fatalf("pdpka_keys[5]=%q, want %q", out.Me.PDPKAKeys["5"], pub.GetKID().String())
+	}
+}
+
+// TestPassphraseReplaceWebsiteAccount: a website account (server-side
+// verifier) changes its passphrase with old_passphrase + new_passphrase; the
+// new passphrase becomes its verifier and the old one stops matching.
+func TestPassphraseReplaceWebsiteAccount(t *testing.T) {
+	store := NewUserStore()
+	sessions := NewSessions()
+	v, err := newPassphraseVerifier("oldpassphrase")
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := &User{Username: "webby", UID: deriveUID("webby"), Salt: []byte("0123456789abcdef"),
+		PPGeneration: 1, SelfChain: true, PassphraseVerifier: v}
+	store.Add(u)
+	tok := sessions.Mint(u).Token
+
+	if code := replacePassphrase(t, store, sessions, tok, map[string]any{"old_passphrase": "wrong-guess", "new_passphrase": "newpassphrase"}); code != SCBadLoginPassword {
+		t.Fatalf("wrong old passphrase: code %d", code)
+	}
+	if code := replacePassphrase(t, store, sessions, tok, map[string]any{"old_passphrase": "oldpassphrase", "new_passphrase": "short"}); code != SCInputError {
+		t.Fatalf("short new passphrase: code %d", code)
+	}
+	if code := replacePassphrase(t, store, sessions, tok, map[string]any{"old_passphrase": "oldpassphrase", "new_passphrase": "newpassphrase"}); code != SCOk {
+		t.Fatalf("change: code %d", code)
+	}
+	if !checkPassphraseVerifier(u.PassphraseVerifier, "newpassphrase") || checkPassphraseVerifier(u.PassphraseVerifier, "oldpassphrase") {
+		t.Fatalf("verifier not replaced")
+	}
+	if u.PPGeneration != 2 || u.PWHash != "" || u.PDPKA5KID != "" {
+		t.Fatalf("after change: gen %d pwh %q pdpka5 %q", u.PPGeneration, u.PWHash, u.PDPKA5KID)
+	}
+}
+
+// TestCheckPwhNeedsProof: check_pwh (the website's "confirm passphrase"
+// before account deletion) needs a real proof from an account that has a
+// passphrase: the right passphrase against a verifier passes; a wrong one,
+// or a made-up pdpka the account has no key for, is refused.
+func TestCheckPwhNeedsProof(t *testing.T) {
+	store := NewUserStore()
+	sessions := NewSessions()
+	v, err := newPassphraseVerifier("rightpassphrase")
+	if err != nil {
+		t.Fatal(err)
+	}
+	u := &User{Username: "confirmer", UID: deriveUID("confirmer"), Salt: []byte("0123456789abcdef"),
+		PPGeneration: 1, SelfChain: true, PassphraseVerifier: v}
+	store.Add(u)
+	tok := sessions.Mint(u).Token
+	check := func(form url.Values) int {
+		req := httptest.NewRequest(http.MethodPost, "/_/api/1.0/check_pwh.json", strings.NewReader(form.Encode()))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("X-Keybase-Session", tok)
+		w := httptest.NewRecorder()
+		handleCheckPwh(w, req, store, sessions)
+		return envelopeCode(t, w)
+	}
+	if code := check(url.Values{"pdpka4": {"made-up"}, "pdpka5": {"made-up"}}); code != SCBadLoginPassword {
+		t.Fatalf("made-up pdpka: code %d", code)
+	}
+	if code := check(url.Values{"passphrase": {"wrongpassphrase"}}); code != SCBadLoginPassword {
+		t.Fatalf("wrong passphrase: code %d", code)
+	}
+	if code := check(url.Values{"passphrase": {"rightpassphrase"}}); code != SCOk {
+		t.Fatalf("right passphrase: code %d", code)
 	}
 }

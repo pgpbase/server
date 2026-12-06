@@ -120,7 +120,9 @@ func TestKBFSRootsRoute(t *testing.T) {
 }
 
 // TestTeamMembersPTKKID: team_members also names the team's newest per-team
-// encryption key, which kbfs seals team folders' merkle leaves to.
+// encryption key, which kbfs seals team folders' merkle leaves to. The
+// unsigned links stored here do not replay, so this covers the fallback to
+// the raw links; TestTeamMembershipFromPlayer covers the player state.
 func TestTeamMembersPTKKID(t *testing.T) {
 	teamID := "cccccccccccccccccccccccccccccc24"
 	sc := NewSigchainStore()
