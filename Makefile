@@ -18,7 +18,7 @@ BINARIES := api kbfs chat integration-test openapi-extract
 
 UPSTREAM_ROOT ?= ../client
 
-.PHONY: all build client test certs run stop clean distclean help test-integration $(BIN_DIR)/keybase $(BIN_DIR)/kbfsfuse
+.PHONY: all build client test certs run stop clean distclean help spec test-integration $(BIN_DIR)/keybase $(BIN_DIR)/kbfsfuse
 
 all: build
 
