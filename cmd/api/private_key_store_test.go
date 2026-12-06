@@ -4,6 +4,7 @@
 package main
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -96,14 +97,9 @@ func TestKeyAddStoresPrivateKeyForFetch(t *testing.T) {
 		t.Fatal("has_key true before any keygen")
 	}
 
-	// key/add with a private_key stores it.
+	// key/add with a private_key stores it (no sig: nothing is added to
+	// the chain, as for upstream's pushSecretOnly).
 	form := url.Values{}
-	form.Set("signing_kid", "0101deadbeef0a")
-	form.Set("sig", "ARMORED-SIG")
-	form.Set("sig_inner", `{"body":{"type":"eldest"}}`)
-	form.Set("sig_id_base", strings.Repeat("a", 64))
-	form.Set("type", "eldest")
-	form.Set("eldest_kid", "0101deadbeef0a")
 	form.Set("public_key", pub)
 	form.Set("private_key", priv)
 	req = httptest.NewRequest(http.MethodPost, "/_/api/1.0/key/add.json", strings.NewReader(form.Encode()))
@@ -148,14 +144,21 @@ func TestSigPostProofText(t *testing.T) {
 	store.Seed()
 	sessions := NewSessions()
 	sigchain := NewSigchainStore()
+	useGlobalStores(t, store, sigchain)
 	alice, _ := store.ByUsername("alice")
 	sess := sessions.Mint(alice)
+	k := newTestSigKey(121)
+	_ = store.AddDevice("alice", &Device{DeviceID: "12121212121212121212121212121218", Name: "pt", Type: "desktop", SigningKID: k.kid})
+	prev, _ := hex.DecodeString(userChainTailHex(alice.Username, alice.UID))
+	seqno := 5
 
 	post := func(linkType string) string {
+		body := at(map[string]any{"body": map[string]any{"type": linkType, "version": 1,
+			"key": map[string]any{"uid": alice.UID, "kid": k.kid}}}, seqno, prev)
+		sig := k.signV1(t, body)
 		form := url.Values{}
-		form.Set("sig", "ARMORED-SIG")
-		form.Set("sig_inner", `{"body":{"type":"`+linkType+`","version":1}}`)
-		form.Set("signing_kid", "0101deadbeef0a")
+		form.Set("sig", sig)
+		form.Set("signing_kid", k.kid)
 		form.Set("type", linkType)
 		form.Set("sig_id_base", strings.Repeat("b", 64))
 		form.Set("sig_id_short", "SHORTID")
@@ -167,6 +170,7 @@ func TestSigPostProofText(t *testing.T) {
 		if code := envelopeCode(t, w); code != SCOk {
 			t.Fatalf("sig/post %s: code %d, want OK; body=%s", linkType, code, w.Body.String())
 		}
+		seqno, prev = seqno+1, linkIDOf(t, map[string]any{"sig": sig})
 		return envelopeField(t, w, "proof_text")
 	}
 

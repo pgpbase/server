@@ -32,11 +32,11 @@ import (
 //     prev must agree with it (the daemon's AssertFields check, and what
 //     ReplayV2Link rebuilds the served outer link from).
 //
-// Either way the link ID is sha256 of the NaclSigInfo payload, so a stored
-// link's ID is recomputed from its sig. A link whose sig is not a NaclSigInfo
-// (PGP-signed links from key/add and sig/post) has no readable position: it is
-// appended without an ordering check, and a link posted on top of it has its
-// seqno checked but not its prev.
+// Either way the link ID is sha256 of the signed payload, so a stored link's
+// ID is recomputed from its sig. That holds for PGP-signed links too: libkb
+// signs the same payload bytes with PGPKeyBundle.SignToString (an attached
+// OpenPGP message whose literal data is the payload), and ComputeLinkID
+// hashes those bytes (libkb/kbsig.go::SignJSON, MakeSig).
 //
 // Chain positions follow what sig/get, team/get and the merkle leaf serve: a
 // team chain and a self-chain user's chain start at seqno 1 with the first
@@ -128,29 +128,23 @@ func jsonSeqnoPrev(body []byte) (int64, []byte, error) {
 	return in.Seqno, prev, nil
 }
 
-// unverifiedLinkPosition is linkPositionFromPayload for the endpoints that
-// store links without verifying their signature (sig/post, key/add, follow).
-// A sig that is not a NaclSigInfo packet (PGP) has no readable position:
-// (nil, nil).
-func unverifiedLinkPosition(sig, sigInner string) (*linkPosition, error) {
-	pkt, err := kbcrypto.DecodeArmoredNaclSigInfoPacket(sig)
-	if err != nil || len(pkt.Payload) == 0 {
-		return nil, nil
-	}
-	return linkPositionFromPayload(pkt.Payload, sigInner)
-}
-
-// storedLinkID returns the link ID of a stored link (sha256 of its
-// NaclSigInfo payload), or nil if its sig is not a NaclSigInfo packet.
+// storedLinkID returns the link ID of a stored link (sha256 of its signed
+// payload, read from its NaclSigInfo packet or OpenPGP message), or nil if
+// its sig is neither.
 func storedLinkID(l *SigchainLink) []byte {
 	if l == nil || l.Sig == "" {
 		return nil
 	}
-	pkt, err := kbcrypto.DecodeArmoredNaclSigInfoPacket(l.Sig)
-	if err != nil || len(pkt.Payload) == 0 {
+	var payload []byte
+	if isPGPSig(l.Sig) {
+		payload, _ = pgpSigPayload(l.Sig)
+	} else if pkt, err := kbcrypto.DecodeArmoredNaclSigInfoPacket(l.Sig); err == nil {
+		payload = pkt.Payload
+	}
+	if len(payload) == 0 {
 		return nil
 	}
-	sum := sha256.Sum256(pkt.Payload)
+	sum := sha256.Sum256(payload)
 	return sum[:]
 }
 
@@ -261,9 +255,9 @@ func (s *SigchainStore) AppendOrdered(batch []orderedLink, userBase chainBase) (
 	return appended, nil
 }
 
-// appendLinkBatch appends the authorized links of a sig/multi or key/multi
-// post (authorizeLinkBatch filled each link's pos) with AppendOrdered: team
-// links to their team chain, user links to the caller's chain. A link found
+// appendLinkBatch appends the authorized links of a sig/multi, key/multi,
+// key/add, sig/post or follow post (authorizeLinkBatch filled each link's
+// pos) with AppendOrdered: team links to their team chain, user links to the caller's chain. A link found
 // already stored under the lock is marked dup so the handler skips its side
 // effects.
 func appendLinkBatch(sc *SigchainStore, caller *User, links []postedLink) *linkAuthError {
@@ -278,14 +272,15 @@ func appendLinkBatch(sc *SigchainStore, caller *User, links []postedLink) *linkA
 			uid = caller.UID
 		}
 		batch = append(batch, orderedLink{Link: &SigchainLink{
-			Type:       s.Type,
-			SeqType:    s.SeqType,
-			Sig:        s.Sig,
-			SigningKID: s.SigningKID,
-			SigInner:   s.SigInner,
-			TeamID:     s.TeamID,
-			UID:        uid,
-			Version:    s.Version,
+			Type:         s.Type,
+			SeqType:      s.SeqType,
+			Sig:          s.Sig,
+			SigningKID:   s.SigningKID,
+			SigInner:     s.SigInner,
+			TeamID:       s.TeamID,
+			UID:          uid,
+			Version:      s.Version,
+			PGPPublicKey: s.pgpKey,
 		}, Pos: s.pos})
 		idx = append(idx, i)
 	}
@@ -302,21 +297,4 @@ func appendLinkBatch(sc *SigchainStore, caller *User, links []postedLink) *linkA
 		}
 	}
 	return nil
-}
-
-// appendUnverifiedLink appends one link from an endpoint that does not verify
-// signatures (sig/post, key/add, follow) to u's chain, checking its seqno and
-// prev when its sig is a NaclSigInfo packet. A PGP-signed link is appended
-// unchecked.
-func appendUnverifiedLink(sc *SigchainStore, u *User, link *SigchainLink) *linkAuthError {
-	pos, err := unverifiedLinkPosition(link.Sig, link.SigInner)
-	if err != nil {
-		return linkErr(SCInputError, "INPUT_ERROR", "%v", err)
-	}
-	var base chainBase
-	if link.UID != "" {
-		base = userChainBase(u, sc)
-	}
-	_, aerr := sc.AppendOrdered([]orderedLink{{Link: link, Pos: pos}}, base)
-	return aerr
 }

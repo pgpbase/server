@@ -6997,6 +6997,11 @@ func probeFollowSummaryFollowingCount(ctx context.Context, apiURL string) error 
 	if err != nil {
 		return fmt.Errorf("lookup bob uid: %w", err)
 	}
+	// follow verifies the posted track/untrack link, so alice needs a key.
+	aSigner, err := newChainSigner(ctx, apiURL, aSess, aUID)
+	if err != nil {
+		return fmt.Errorf("alice chain key: %w", err)
+	}
 
 	cardCounts := func(label, uid string) (following, followers int, err error) {
 		body, err := getJSON(ctx, apiURL+"/_/api/1.0/user/card.json?uid="+uid, aSess)
@@ -7028,10 +7033,7 @@ func probeFollowSummaryFollowingCount(ctx context.Context, apiURL string) error 
 	}
 
 	// 2. alice tracks bob.
-	if err := postFormWithSession(ctx, apiURL+"/_/api/1.0/follow.json", aSess, url.Values{
-		"uid":  []string{bUID},
-		"type": []string{"track"},
-	}); err != nil {
+	if err := aSigner.follow("track", bUID); err != nil {
 		return fmt.Errorf("POST follow track: %w", err)
 	}
 	if fol, _, err := cardCounts("post-track-alice", aUID); err != nil {
@@ -7046,10 +7048,7 @@ func probeFollowSummaryFollowingCount(ctx context.Context, apiURL string) error 
 	}
 
 	// 3. alice untracks bob.
-	if err := postFormWithSession(ctx, apiURL+"/_/api/1.0/follow.json", aSess, url.Values{
-		"uid":  []string{bUID},
-		"type": []string{"untrack"},
-	}); err != nil {
+	if err := aSigner.follow("untrack", bUID); err != nil {
 		return fmt.Errorf("POST follow untrack: %w", err)
 	}
 	if fol, _, err := cardCounts("post-untrack-alice", aUID); err != nil {
@@ -7064,10 +7063,7 @@ func probeFollowSummaryFollowingCount(ctx context.Context, apiURL string) error 
 	}
 
 	// 4. Re-track is idempotent: count goes back to 1.
-	if err := postFormWithSession(ctx, apiURL+"/_/api/1.0/follow.json", aSess, url.Values{
-		"uid":  []string{bUID},
-		"type": []string{"track"},
-	}); err != nil {
+	if err := aSigner.follow("track", bUID); err != nil {
 		return fmt.Errorf("POST follow re-track: %w", err)
 	}
 	if fol, _, err := cardCounts("re-track-alice", aUID); err != nil {
@@ -8820,6 +8816,11 @@ func probeFollowListFollowersForDisplay(ctx context.Context, apiURL string) erro
 	if err != nil {
 		return fmt.Errorf("lookup bob uid: %w", err)
 	}
+	// follow verifies the posted track/untrack link, so alice needs a key.
+	aSigner, err := newChainSigner(ctx, apiURL, aSess, aUID)
+	if err != nil {
+		return fmt.Errorf("alice chain key: %w", err)
+	}
 
 	type followerEntry struct {
 		UID      string `json:"uid"`
@@ -8851,10 +8852,7 @@ func probeFollowListFollowersForDisplay(ctx context.Context, apiURL string) erro
 	}
 
 	// (b) alice tracks bob.
-	if err := postFormWithSession(ctx, apiURL+"/_/api/1.0/follow.json", aSess, url.Values{
-		"uid":  []string{bUID},
-		"type": []string{"track"},
-	}); err != nil {
+	if err := aSigner.follow("track", bUID); err != nil {
 		return fmt.Errorf("POST follow track: %w", err)
 	}
 
@@ -8889,10 +8887,7 @@ func probeFollowListFollowersForDisplay(ctx context.Context, apiURL string) erro
 	}
 
 	// (f) alice untracks bob → list returns to empty.
-	if err := postFormWithSession(ctx, apiURL+"/_/api/1.0/follow.json", aSess, url.Values{
-		"uid":  []string{bUID},
-		"type": []string{"untrack"},
-	}); err != nil {
+	if err := aSigner.follow("untrack", bUID); err != nil {
 		return fmt.Errorf("POST follow untrack: %w", err)
 	}
 	users, err = listFollowers("post-untrack")

@@ -241,8 +241,8 @@ func TestConcurrentPostsCannotBothExtendTail(t *testing.T) {
 
 // TestSeededUserOrdering: a seeded user's chain starts with the 4 synthesized
 // bootstrap links, so the first posted link sits at seqno 5 and chains to
-// the bootstrap subkey link. sig/post checks ordering of NaCl links without
-// verifying their signature, and stores PGP-signed links unchecked.
+// the bootstrap subkey link. sig/post verifies and orders its link the same
+// way; a PGP sig that verifies with none of the user's keys is refused.
 func TestSeededUserOrdering(t *testing.T) {
 	users := NewUserStore()
 	users.Seed()
@@ -290,7 +290,7 @@ func TestSeededUserOrdering(t *testing.T) {
 	if code := sigPost(v2(6, linkIDOf(t, l5))); code != SCOk || len(sc.UserLinks(alice.UID)) != 2 {
 		t.Fatalf("sig/post at seqno 6: code %d, %d links", code, len(sc.UserLinks(alice.UID)))
 	}
-	if code := sigPost("-----BEGIN PGP MESSAGE-----\nx\n-----END PGP MESSAGE-----", `{"body":{"type":"cryptocurrency"}}`); code != SCOk || len(sc.UserLinks(alice.UID)) != 3 {
-		t.Fatalf("PGP sig/post: code %d, %d links", code, len(sc.UserLinks(alice.UID)))
+	if code := sigPost("-----BEGIN PGP MESSAGE-----\nx\n-----END PGP MESSAGE-----", `{"body":{"type":"cryptocurrency"}}`); code != SCKeyBadSig || len(sc.UserLinks(alice.UID)) != 2 {
+		t.Fatalf("unverifiable PGP sig/post: code %d, %d links", code, len(sc.UserLinks(alice.UID)))
 	}
 }

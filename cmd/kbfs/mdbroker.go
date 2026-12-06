@@ -22,6 +22,9 @@ type mdUpdateClient interface {
 type mdSubscriber struct {
 	client  mdUpdateClient
 	folders map[string]bool
+	// mayRead re-checks, before each push, that the connection may still
+	// read the folder (mdServer.checkRead); nil: no check.
+	mayRead func(folderID string) error
 }
 
 // MDBroker tracks per-connection MetadataUpdate subscribers and fans out a
@@ -66,14 +69,30 @@ func (b *MDBroker) Subscribe(id int, folderID string) {
 	}
 }
 
-// Broadcast pushes MetadataUpdate(folderID, revision) to every subscriber
-// registered for folderID. Best-effort: a failing callback is logged, not fatal.
-func (b *MDBroker) Broadcast(folderID string, revision int64) {
+// SetReadCheck installs the access re-check Broadcast runs for subscriber id.
+func (b *MDBroker) SetReadCheck(id int, mayRead func(folderID string) error) {
 	b.mu.Lock()
-	targets := make([]mdUpdateClient, 0)
-	for _, s := range b.subscribers {
+	defer b.mu.Unlock()
+	if s := b.subscribers[id]; s != nil {
+		s.mayRead = mayRead
+	}
+}
+
+// Broadcast pushes MetadataUpdate(folderID, revision) to every subscriber
+// registered for folderID that may still read it; a subscriber that may not
+// (removed from the team, ...) is unsubscribed from the folder instead.
+// Best-effort: a failing callback is logged, not fatal.
+func (b *MDBroker) Broadcast(folderID string, revision int64) {
+	type target struct {
+		id      int
+		client  mdUpdateClient
+		mayRead func(string) error
+	}
+	b.mu.Lock()
+	targets := make([]target, 0)
+	for id, s := range b.subscribers {
 		if s.folders[folderID] {
-			targets = append(targets, s.client)
+			targets = append(targets, target{id, s.client, s.mayRead})
 		}
 	}
 	b.mu.Unlock()
@@ -81,10 +100,24 @@ func (b *MDBroker) Broadcast(folderID string, revision int64) {
 		return
 	}
 	arg := keybase1.MetadataUpdateArg{FolderID: folderID, Revision: revision}
-	for _, c := range targets {
-		if err := c.MetadataUpdate(context.Background(), arg); err != nil {
+	sent := 0
+	for _, t := range targets {
+		// Checked outside the lock: team roles may need the api.
+		if t.mayRead != nil {
+			if err := t.mayRead(folderID); err != nil {
+				log.Printf("md: subscriber %d may no longer read folder %s, dropping its subscription: %v", t.id, folderID, err)
+				b.mu.Lock()
+				if s := b.subscribers[t.id]; s != nil {
+					delete(s.folders, folderID)
+				}
+				b.mu.Unlock()
+				continue
+			}
+		}
+		if err := t.client.MetadataUpdate(context.Background(), arg); err != nil {
 			log.Printf("md: MetadataUpdate push to a subscriber failed: %v", err)
 		}
+		sent++
 	}
-	log.Printf("md: broadcast folder=%s revision=%d → %d subscriber(s)", folderID, revision, len(targets))
+	log.Printf("md: broadcast folder=%s revision=%d → %d subscriber(s)", folderID, revision, sent)
 }

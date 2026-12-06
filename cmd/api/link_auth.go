@@ -166,6 +166,11 @@ type postedLink struct {
 	Version    int                        `json:"version"`
 	Expansions map[string]json.RawMessage `json:"expansions,omitempty"`
 
+	// pgpKey is an armored PGP public key posted with the link (key/add's
+	// public_key). It is a candidate signer for a self-signed eldest link and
+	// is stored with the link, so later PGP-signed links can be verified.
+	pgpKey string
+
 	// dup marks a retried post of a link already stored in its chain
 	// (libkb retries key/multi and sig/multi when a response is lost). It
 	// is acknowledged without being stored again or re-running side effects.
@@ -238,7 +243,9 @@ func outerLinkCurr(outer []byte) ([]byte, bool) {
 // authorizeLinkBatch authenticates the caller and checks every posted link
 // before any is stored, so a batch is accepted or refused as a whole:
 //
-//   - the signature verifies, by the key named in signing_kid; for a V1
+//   - the signature verifies, by the key named in signing_kid (a NaclSigInfo,
+//     or an OpenPGP message signed by one of the caller's PGP keys, see
+//     link_verify_pgp.go); for a V1
 //     link the signed payload becomes sig_inner, for a V2 link the outer
 //     link's curr must be sha256(sig_inner);
 //   - body.key.uid is the caller (user links are filed under the caller,
@@ -276,11 +283,12 @@ func authorizeLinkBatch(r *http.Request, users *UserStore, sessions *Sessions, s
 			s.dup = true
 			continue
 		}
-		nk, payload, _, err := kbcrypto.NaclVerifyAndExtract(s.Sig)
-		if err != nil || nk == nil {
+		signer, payload, err := verifyLinkSig(s.Sig, func() []string {
+			return append(callerPGPBundles(sigchain, caller), s.pgpKey)
+		})
+		if err != nil {
 			return nil, linkErr(SCKeyBadSig, "KEY_BAD_SIG", "link %d: signature does not verify", i)
 		}
-		signer := nk.GetKID().String()
 		if s.SigningKID != "" && s.SigningKID != signer {
 			return nil, linkErr(SCSigWrongKey, "SIG_WRONG_KEY", "link %d: signed by %s, not signing_kid %s", i, signer, s.SigningKID)
 		}
@@ -314,7 +322,7 @@ func authorizeLinkBatch(r *http.Request, users *UserStore, sessions *Sessions, s
 		if typ == "" {
 			typ = in.Body.Type
 		}
-		if s.TeamID == "" && typ == "eldest" {
+		if s.TeamID == "" && (typ == "eldest" || in.Body.Type == "eldest") {
 			if hasEldest || in.Body.Key.KID != signer {
 				return nil, linkErr(SCSigWrongKey, "SIG_WRONG_KEY", "link %d: eldest link not allowed for this user", i)
 			}

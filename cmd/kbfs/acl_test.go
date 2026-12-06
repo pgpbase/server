@@ -125,8 +125,16 @@ func (e *aclEnv) handle(writers, readers []keybase1.UserOrTeamID) []byte {
 
 // putArg builds revision rev of folder id for handle h, signed by u, the
 // way the daemon does (MDv3, key bundles posted alongside for private
-// folders).
-func (e *aclEnv) putArg(u aclUser, id string, writers, readers []keybase1.UserOrTeamID, rev int) keybase1.PutMetadataArg {
+// folders). A revision after the first follows the folder's merged head
+// (PrevRoot); tweak may change the MD before it is signed.
+func (e *aclEnv) putArg(u aclUser, id string, writers, readers []keybase1.UserOrTeamID, rev int, tweak ...func(kbfsmd.MutableRootMetadata)) keybase1.PutMetadataArg {
+	e.t.Helper()
+	signer := kbfscrypto.SigningKeySigner{Key: u.key}
+	return e.signedPutArg(signer, signer, u, id, writers, readers, rev, tweak...)
+}
+
+// signedPutArg is putArg with the root and writer metadata signers given.
+func (e *aclEnv) signedPutArg(rootSigner, writerSigner kbfscrypto.Signer, u aclUser, id string, writers, readers []keybase1.UserOrTeamID, rev int, tweak ...func(kbfsmd.MutableRootMetadata)) keybase1.PutMetadataArg {
 	e.t.Helper()
 	tid, err := tlf.ParseID(id)
 	if err != nil {
@@ -147,8 +155,14 @@ func (e *aclEnv) putArg(u aclUser, id string, writers, readers []keybase1.UserOr
 	md.SetLastModifyingWriter(u.uid)
 	md.SetLastModifyingUser(u.uid)
 	md.SetRevision(kbfsmd.Revision(rev))
-	signer := kbfscrypto.SigningKeySigner{Key: u.key}
-	rmds, err := kbfsmd.SignRootMetadata(context.Background(), e.codec, signer, signer, md)
+	md.SetSerializedPrivateMetadata([]byte("encrypted private metadata"))
+	if head, _, ok := e.md.Head(id); ok && rev > 1 {
+		md.SetPrevRoot(e.mdID(head))
+	}
+	for _, f := range tweak {
+		f(md)
+	}
+	rmds, err := kbfsmd.SignRootMetadata(context.Background(), e.codec, rootSigner, writerSigner, md)
 	if err != nil {
 		e.t.Fatal(err)
 	}
@@ -164,6 +178,20 @@ func (e *aclEnv) putArg(u aclUser, id string, writers, readers []keybase1.UserOr
 		arg.ReaderKeyBundle = keybase1.KeyBundle{Version: int(md.Version()), Bundle: rb}
 	}
 	return arg
+}
+
+// mdID is the ID (the next revision's PrevRoot) of a stored MD block.
+func (e *aclEnv) mdID(b keybase1.MDBlock) kbfsmd.ID {
+	e.t.Helper()
+	rmds, err := e.acl.decodeMD(b)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	id, err := kbfsmd.MakeID(e.codec, rmds.MD)
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	return id
 }
 
 var aclBid = keybase1.BlockIdCombo{BlockHash: "01aa000000000000000000000000000000000000000000000000000000000000"}

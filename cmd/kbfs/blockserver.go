@@ -214,7 +214,28 @@ func (b *blockServer) GetUserQuotaInfo(_ context.Context) ([]byte, error) {
 	return []byte(fmt.Sprintf(`{"limit": %d, "usage": {"bytes": %d}}`, int64(quotaLimitBytes), b.store.LiveBytes())), nil
 }
 
-func (b *blockServer) GetTeamQuotaInfo(_ context.Context, _ keybase1.TeamID) ([]byte, error) {
+// checkTeamMember refuses team quota to a caller who is not a reader (or
+// above) of the team (teamroles.go).
+func (b *blockServer) checkTeamMember(tid keybase1.TeamID) error {
+	if b.acl == nil {
+		return nil
+	}
+	uid := b.callerUID()
+	if uid == "" {
+		return kbfsblock.ServerErrorUnauthorized{Msg: "not authenticated"}
+	}
+	role, err := b.acl.teamRole(tid, uid)
+	if err != nil || !role.IsReaderOrAbove() {
+		log.Printf("kbfs: team quota for %s refused to uid %s (role %v, err %v)", tid, uid, role, err)
+		return kbfsblock.ServerErrorNoPermission{Msg: fmt.Sprintf("uid %s is not a member of team %s", uid, tid)}
+	}
+	return nil
+}
+
+func (b *blockServer) GetTeamQuotaInfo(_ context.Context, tid keybase1.TeamID) ([]byte, error) {
+	if err := b.checkTeamMember(tid); err != nil {
+		return nil, err
+	}
 	return []byte(fmt.Sprintf(`{"limit": %d, "usage": {"bytes": %d}}`, int64(quotaLimitBytes), b.store.LiveBytes())), nil
 }
 
@@ -222,7 +243,10 @@ func (b *blockServer) GetUserQuotaInfo2(_ context.Context, _ bool) (keybase1.Blo
 	return b.realQuota(), nil
 }
 
-func (b *blockServer) GetTeamQuotaInfo2(_ context.Context, _ keybase1.GetTeamQuotaInfo2Arg) (keybase1.BlockQuotaInfo, error) {
+func (b *blockServer) GetTeamQuotaInfo2(_ context.Context, arg keybase1.GetTeamQuotaInfo2Arg) (keybase1.BlockQuotaInfo, error) {
+	if err := b.checkTeamMember(arg.Tid); err != nil {
+		return keybase1.BlockQuotaInfo{}, err
+	}
 	return b.realQuota(), nil
 }
 

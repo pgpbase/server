@@ -5,6 +5,7 @@ go 1.26.0
 require (
 	github.com/keybase/client/go v0.0.0-20261204234145-59b24b9c83f0
 	github.com/keybase/go-codec v0.0.0-20180928230036-164397562123
+	github.com/keybase/go-crypto v0.0.0-20261026170941-0bdff31fd453
 	github.com/keybase/go-framed-msgpack-rpc v0.0.0-20261029165458-28d582529aa7
 	github.com/stellar/go v0.0.0-20221209134558-b4ba6f8e67f2
 	golang.org/x/crypto v0.58.0
@@ -27,7 +28,6 @@ require (
 	github.com/keybase/backoff v1.0.1-0.20160517061000-726b63b835ec // indirect
 	github.com/keybase/clockwork v0.1.1-0.20161209210251-976f45f4a979 // indirect
 	github.com/keybase/dbus v0.0.0-20220506165403-5aa21ea2c23a // indirect
-	github.com/keybase/go-crypto v0.0.0-20261026170941-0bdff31fd453 // indirect
 	github.com/keybase/go-jsonw v0.0.0-20200325173637-df90f282c233 // indirect
 	github.com/keybase/go-keychain v0.0.2-0.20260909174218-60d38a4413e3 // indirect
 	github.com/keybase/go-logging v0.0.0-20260909170031-52d5b05a21de // indirect

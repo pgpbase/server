@@ -6,6 +6,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 
@@ -26,6 +27,17 @@ type mdEntry struct {
 	// reference bundles by ID and getKeyBundles must answer exactly the
 	// requested ones (libkbfs/mdserver_remote.go verifies the IDs).
 	bundles map[string]keybase1.KeyBundle
+	// branches holds unmerged MD histories by branch ID, and deviceBranch
+	// each device's (session KID's) current branch, as MDServerMemory's
+	// mdDb (bid != NullBranchID) and branchDb do.
+	branches     map[string]*mdBranch
+	deviceBranch map[string]string
+}
+
+// mdBranch is one unmerged history: revisions Initial, Initial+1, ...
+type mdBranch struct {
+	Initial int64              `json:"initial"`
+	Blocks  []keybase1.MDBlock `json:"blocks"`
 }
 
 // MDStore is the in-memory metadata backing store for the emulator.
@@ -60,6 +72,117 @@ func (s *MDStore) Put(folderID string, block keybase1.MDBlock, writer, reader ke
 	if reader.Bundle != nil {
 		e.keyBundle.ReaderBundle = reader
 	}
+}
+
+// PutChecked stores block as the next MD of folderID, as MDServerMemory.Put
+// does: on the merged history when bid is "", else on branch bid. check
+// sees the MD the new one must succeed (nil for a folder's first MD) and
+// may refuse the put; it runs under the folder's lock, so two puts racing
+// for the same revision cannot both pass. An unmerged MD that starts a
+// branch succeeds merged revision rev-1 (errNoBranchBase if there is none),
+// and the branch becomes device's current one. merged is the merged
+// revision count afterwards.
+func (s *MDStore) PutChecked(folderID, bid, device string, rev int64, block keybase1.MDBlock, writer, reader keybase1.KeyBundle, check func(head *keybase1.MDBlock) error) (merged int, err error) {
+	e := s.folder(folderID)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	var head *keybase1.MDBlock
+	var br *mdBranch
+	newBranch := false
+	if bid == "" {
+		if n := len(e.revisions); n > 0 {
+			head = &e.revisions[n-1]
+		}
+	} else {
+		br = e.branches[bid]
+		if br != nil && len(br.Blocks) > 0 {
+			head = &br.Blocks[len(br.Blocks)-1]
+		} else {
+			if rev < 2 || int64(len(e.revisions)) < rev-1 {
+				return len(e.revisions), errNoBranchBase
+			}
+			head = &e.revisions[rev-2]
+			newBranch = true
+		}
+	}
+	if err := check(head); err != nil {
+		return len(e.revisions), err
+	}
+	if bid == "" {
+		e.revisions = append(e.revisions, block)
+	} else {
+		if br == nil {
+			br = &mdBranch{Initial: rev}
+			if e.branches == nil {
+				e.branches = map[string]*mdBranch{}
+			}
+			e.branches[bid] = br
+		}
+		br.Blocks = append(br.Blocks, block)
+		if newBranch {
+			if e.deviceBranch == nil {
+				e.deviceBranch = map[string]string{}
+			}
+			e.deviceBranch[device] = bid
+		}
+	}
+	if writer.Bundle != nil {
+		e.keyBundle.WriterBundle = writer
+	}
+	if reader.Bundle != nil {
+		e.keyBundle.ReaderBundle = reader
+	}
+	return len(e.revisions), nil
+}
+
+var errNoBranchBase = errors.New("no merged revision for the branch to start from")
+
+// DeviceBranch is device's current branch of folderID ("" for none).
+func (s *MDStore) DeviceBranch(folderID, device string) string {
+	e := s.folder(folderID)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.deviceBranch[device]
+}
+
+// PruneDeviceBranch forgets that bid is device's current branch. Like
+// MDServerMemory.PruneBranch it keeps the branch's history. It reports
+// whether bid was device's branch.
+func (s *MDStore) PruneDeviceBranch(folderID, device, bid string) bool {
+	e := s.folder(folderID)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if bid == "" || e.deviceBranch[device] != bid {
+		return false
+	}
+	delete(e.deviceBranch, device)
+	return true
+}
+
+// BranchRange is Range over branch bid's unmerged history.
+func (s *MDStore) BranchRange(folderID, bid string, startRev, stopRev int64) []keybase1.MDBlock {
+	e := s.folder(folderID)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	br := e.branches[bid]
+	if br == nil || len(br.Blocks) == 0 {
+		return nil
+	}
+	if startRev == 0 && stopRev == 0 {
+		return []keybase1.MDBlock{br.Blocks[len(br.Blocks)-1]}
+	}
+	last := br.Initial + int64(len(br.Blocks)) - 1
+	lo, hi := startRev, stopRev
+	if lo < br.Initial {
+		lo = br.Initial
+	}
+	if hi < 1 || last < hi {
+		hi = last
+	}
+	if lo > hi {
+		return nil
+	}
+	return append([]keybase1.MDBlock(nil), br.Blocks[lo-br.Initial:hi-br.Initial+1]...)
 }
 
 // Range returns the MDBlocks for folderID in the inclusive revision interval
@@ -174,6 +297,8 @@ type mdSnapshotEntry struct {
 	LockedBy  keybase1.LockID               `json:"lockedBy"`
 	Handle    []byte                        `json:"handle,omitempty"`
 	Bundles   map[string]keybase1.KeyBundle `json:"bundles,omitempty"`
+	Branches  map[string]*mdBranch          `json:"branches,omitempty"`
+	DevBranch map[string]string             `json:"deviceBranch,omitempty"`
 }
 
 // Snapshot serializes the entire MD store as JSON.
@@ -186,11 +311,34 @@ func (s *MDStore) Snapshot() ([]byte, error) {
 		out = append(out, mdSnapshotEntry{
 			FolderID: id, Revisions: e.revisions,
 			KeyBundle: e.keyBundle, LockedBy: e.lockedBy, Handle: e.handle,
-			Bundles: e.bundles,
+			Bundles: e.bundles, Branches: copyBranches(e.branches), DevBranch: copyStrings(e.deviceBranch),
 		})
 		e.mu.Unlock()
 	}
 	return json.MarshalIndent(out, "", "  ")
+}
+
+// copyBranches copies the branch map so Snapshot can encode it unlocked.
+func copyBranches(in map[string]*mdBranch) map[string]*mdBranch {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]*mdBranch, len(in))
+	for k, b := range in {
+		out[k] = &mdBranch{Initial: b.Initial, Blocks: append([]keybase1.MDBlock(nil), b.Blocks...)}
+	}
+	return out
+}
+
+func copyStrings(in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
 }
 
 // Restore replaces the MD store's contents from a JSON snapshot.
@@ -204,11 +352,13 @@ func (s *MDStore) Restore(data []byte) error {
 	s.folders = make(map[string]*mdEntry, len(snap))
 	for _, r := range snap {
 		s.folders[r.FolderID] = &mdEntry{
-			revisions: r.Revisions,
-			keyBundle: r.KeyBundle,
-			lockedBy:  r.LockedBy,
-			handle:    r.Handle,
-			bundles:   r.Bundles,
+			revisions:    r.Revisions,
+			keyBundle:    r.KeyBundle,
+			lockedBy:     r.LockedBy,
+			handle:       r.Handle,
+			bundles:      r.Bundles,
+			branches:     r.Branches,
+			deviceBranch: r.DevBranch,
 		}
 	}
 	return nil

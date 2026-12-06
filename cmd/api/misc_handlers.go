@@ -492,54 +492,52 @@ func parseSigInnerVersion(sigInner string) int {
 
 // handleFollow accepts POST follow.json. Body args (per corpus):
 // sig, sig_id_base, sig_id_short, sig_inner, signing_kid, type, uid.
-// The link is a "track" sigchain link. Accept-and-store; return the corpus
-// shape {payload_hash, sig_id, status}.
+// The link is a "track" or "untrack" sigchain link. Verify, store, and return
+// the corpus shape {payload_hash, sig_id, status}. Callers authenticate with
+// a legacy session token or a NIST (seeded users in the integration test
+// provision via `oneshot --paperkey` and only carry NIST).
 func handleFollow(w http.ResponseWriter, r *http.Request, users *UserStore, sessions *Sessions, sigchain *SigchainStore) {
-	// Follow callers reach us via either a legacy session token (password
-	// login) or a NIST blob (paperkey / oneshot login). identifyCaller
-	// handles both shapes, where requireSession only honors the legacy
-	// path. Seeded users in the integration test provision via
-	// `oneshot --paperkey` so they only carry NIST — without this switch
-	// they hit SCBadSession on follow even after a clean identify.
-	username, ok := identifyCaller(r, users, sessions)
-	if !ok {
-		writeEnvelope(w, http.StatusOK,
-			statusErr(SCBadSession, "BAD_SESSION", "follow: caller not identifiable"), nil)
-		return
-	}
-	callerUID := ""
-	caller, exists := users.ByUsername(username)
-	if exists {
-		callerUID = caller.UID
-	}
 	_ = r.ParseForm()
 	sig := r.FormValue("sig")
-	sigInner := r.FormValue("sig_inner")
-	signingKID := r.FormValue("signing_kid")
 	linkType := r.FormValue("type")
 	target := r.FormValue("uid")
 	sigIDBase := r.FormValue("sig_id_base")
 	sigIDShort := r.FormValue("sig_id_short")
 
-	// Derive sig_version from sig_inner.body.version. The track POST doesn't
-	// carry a top-level sig_version arg (see engine/track_token.go's
-	// httpsArgs), so we must read it from the inner JSON. Without this the
-	// stored link's Version=0, handleSigGet ships sig_version=0, and the
-	// daemon's ImportLinkFromServer at LoadFromServer-time rejects with
-	// "cannot read signature version from server" → MerkleCheckPostedUserSig
-	// fails "sigchain link not found at seqno N" despite the successful POST.
-	linkVersion := parseSigInnerVersion(sigInner)
-	if aerr := appendUnverifiedLink(sigchain, caller, &SigchainLink{
-		Type:       linkType,
+	// The link is verified like a sig/multi link (authorizeLinkBatch: NaCl
+	// or PGP signature by an active key of the caller, body.key.uid is the
+	// caller, seqno/prev readable), and must be the track/untrack statement
+	// for the uid being (un)followed (libkb/kbsig.go::TrackingProofFor /
+	// UntrackingProofFor: body.track.id, body.untrack.id).
+	if linkType != "track" && linkType != "untrack" {
+		writeEnvelope(w, http.StatusOK, statusErr(SCInputError, "INPUT_ERROR", "follow: type must be track or untrack"), nil)
+		return
+	}
+	caller, link, aerr := authorizeSingleLink(r, users, sessions, sigchain, postedLink{
 		Sig:        sig,
-		SigningKID: signingKID,
-		SigInner:   sigInner,
-		UID:        callerUID,
-		Version:    linkVersion,
-	}); aerr != nil {
+		SigningKID: r.FormValue("signing_kid"),
+		Type:       linkType,
+		SigInner:   r.FormValue("sig_inner"),
+	})
+	if aerr != nil {
 		aerr.write(w, "follow")
 		return
 	}
+	var body singleLinkBody
+	_ = json.Unmarshal([]byte(link.SigInner), &body)
+	id := body.Body.Track.ID
+	if linkType == "untrack" {
+		id = body.Body.Untrack.ID
+	}
+	if body.Body.Type != linkType || !strings.EqualFold(id, target) {
+		writeEnvelope(w, http.StatusOK, statusErr(SCInputError, "INPUT_ERROR", "follow: link is not a "+linkType+" of uid "+target), nil)
+		return
+	}
+	if aerr := appendLinkBatch(sigchain, caller, []postedLink{*link}); aerr != nil {
+		aerr.write(w, "follow")
+		return
+	}
+	username, callerUID, sigInner, signingKID := caller.Username, caller.UID, link.SigInner, link.SigningKID
 	// Track the relationship so user/list_followers_for_display can answer
 	// queries against the target. The sigchain link is the source of truth
 	// for follow-graph audits; this in-memory index is for fast read.
@@ -593,37 +591,28 @@ func handleFollow(w http.ResponseWriter, r *http.Request, users *UserStore, sess
 // best-effort placeholders so the proof flow doesn't bail on parse errors.
 // Cryptocurrency callers ignore those fields entirely.
 func handleSigPost(w http.ResponseWriter, r *http.Request, users *UserStore, sessions *Sessions, sigchain *SigchainStore) {
-	username, ok := identifyCaller(r, users, sessions)
-	if !ok {
-		writeEnvelope(w, http.StatusOK,
-			statusErr(SCBadSession, "BAD_SESSION", "sig/post: caller not identifiable"), nil)
-		return
-	}
-	callerUID := ""
-	caller, exists := users.ByUsername(username)
-	if exists {
-		callerUID = caller.UID
-	}
 	_ = r.ParseForm()
-	sig := r.FormValue("sig")
-	sigInner := r.FormValue("sig_inner")
-	signingKID := r.FormValue("signing_kid")
 	linkType := r.FormValue("type")
 	sigIDBase := r.FormValue("sig_id_base")
 	sigIDShort := r.FormValue("sig_id_short")
 
-	linkVersion := parseSigInnerVersion(sigInner)
-	if aerr := appendUnverifiedLink(sigchain, caller, &SigchainLink{
+	// Verified like a sig/multi link (authorizeLinkBatch), then appended
+	// with the ordering check.
+	caller, link, aerr := authorizeSingleLink(r, users, sessions, sigchain, postedLink{
+		Sig:        r.FormValue("sig"),
+		SigningKID: r.FormValue("signing_kid"),
 		Type:       linkType,
-		Sig:        sig,
-		SigningKID: signingKID,
-		SigInner:   sigInner,
-		UID:        callerUID,
-		Version:    linkVersion,
-	}); aerr != nil {
+		SigInner:   r.FormValue("sig_inner"),
+	})
+	if aerr != nil {
 		aerr.write(w, "sig/post")
 		return
 	}
+	if aerr := appendLinkBatch(sigchain, caller, []postedLink{*link}); aerr != nil {
+		aerr.write(w, "sig/post")
+		return
+	}
+	username, sigInner, signingKID := caller.Username, link.SigInner, link.SigningKID
 	// Same merkle-seqno bump as handleFollow: the daemon's
 	// MerkleCheckPostedUserSig runs immediately after this POST and walks
 	// the new tail [seqno, linkID]; without the bump the leaf still
@@ -668,19 +657,20 @@ func normalizeFingerprint(fp string) string {
 // handleKeyAdd accepts POST key/add.json. Body args observed in the
 // captures-realkeybase-20260601 / corpus traces:
 //
-//	sig            — PGP-armored signed payload (eldest binding)
-//	public_key     — PGP-armored public key block (the new key being added)
-//	signing_kid    — 70-hex-char KID the client already computed for the new key
+//	sig            — the delegation link, signed by the delegating key (a
+//	                 NaclSigInfo, or a PGP message for a PGP signer)
+//	public_key     — the new key: a PGP public key block, or a NaCl KID
+//	signing_kid    — KID of the signing key (the new key for an eldest link)
 //	sig_id_base    — 64-hex sha256(sig_inner_canonical_json)
 //	sig_id_short   — base64url-encoded short sig id (44 chars incl trailing _)
 //	type           — link type, e.g. "eldest", "sibkey", "subkey"
 //	is_remote_proof, remote_username, eldest_kid, private_key, sig_inner — optional
 //
 // Used during PGP keygen (website's /modal/key/create_pair flow) AND
-// device-provisioning sibkey registration. The server is supposed to
-// derive `kid` from the public key bytes; the emulator accepts the
-// client-supplied signing_kid as canonical since the client has already
-// computed the same KID and uses it consistently with the sig payload.
+// device-provisioning sibkey registration (libkb/delegatekey.go::
+// Delegator.post), and with only private_key by pgp import's pushSecretOnly.
+// A posted link is verified (authorizeSingleLink, authorizeKeyAddLink) before
+// it is stored; the response's kid is the verified signing key.
 //
 // Response shape mirrors the real corpus capture
 // (observed key/add responses):
@@ -691,49 +681,66 @@ func normalizeFingerprint(fp string) string {
 //	ukbids       — { "1": 32-hex, "2": 32-hex }, deterministic per UID + KID
 //	               so retries return stable values
 func handleKeyAdd(w http.ResponseWriter, r *http.Request, users *UserStore, sessions *Sessions, sigchain *SigchainStore) {
-	sess := requireSession(w, r, sessions)
-	if sess == nil {
-		return
-	}
 	_ = r.ParseForm()
 	kid := r.FormValue("signing_kid")
 	sig := r.FormValue("sig")
-	sigInner := r.FormValue("sig_inner")
 	sigIDBase := r.FormValue("sig_id_base")
 	linkType := r.FormValue("type")
 	publicKey := r.FormValue("public_key")
 	eldestKID := r.FormValue("eldest_kid")
 
-	caller, _ := users.ByUID(sess.UID)
-	if aerr := appendUnverifiedLink(sigchain, caller, &SigchainLink{
-		Type:       linkType,
-		Sig:        sig,
-		SigningKID: kid,
-		SigInner:   sigInner,
-		UID:        sess.UID,
-	}); aerr != nil {
-		aerr.write(w, "key/add")
+	caller, ok := identifyCallerUser(r, users, sessions)
+	if !ok {
+		writeEnvelope(w, http.StatusOK, statusErr(SCBadSession, "BAD_SESSION", "key/add: caller not authenticated"), nil)
 		return
 	}
+	if sig != "" {
+		// A delegation (libkb/delegatekey.go::Delegator.post): verified like
+		// a key/multi link (authorizeLinkBatch), plus the delegation checks
+		// in authorizeKeyAddLink, then appended with the ordering check. A
+		// PGP public_key is stored with the link so links the new key signs
+		// later can be verified.
+		pl := postedLink{Sig: sig, SigningKID: kid, Type: linkType, SigInner: r.FormValue("sig_inner")}
+		if isPGPPublicBlock(publicKey) {
+			pl.pgpKey = publicKey
+		}
+		var link *postedLink
+		var aerr *linkAuthError
+		if caller, link, aerr = authorizeSingleLink(r, users, sessions, sigchain, pl); aerr == nil {
+			aerr = authorizeKeyAddLink(link, linkType, publicKey)
+		}
+		if aerr == nil {
+			aerr = appendLinkBatch(sigchain, caller, []postedLink{*link})
+		}
+		if aerr != nil {
+			aerr.write(w, "key/add")
+			return
+		}
+		kid = link.SigningKID
+	} else if r.FormValue("private_key") == "" && publicKey == "" {
+		writeEnvelope(w, http.StatusOK, statusErr(SCInputError, "INPUT_ERROR", "key/add: no sig, private_key or public_key"), nil)
+		return
+	}
+	// Without a sig nothing is added to the chain: upstream's
+	// PGPKeyImportEngine.pushSecretOnly posts only the caller's encrypted
+	// private_key, and a public key posted alone is recorded for display
+	// but is not a key of the user (it cannot sign links: authorizeLinkBatch
+	// only trusts keys delegated on the chain).
 
 	// Persist the armored (passphrase-encrypted) private key the keygen flow
 	// uploads, so the later "sign with your existing key" flows (proofs,
 	// revocation) can fetch it back via key/fetch_private_pgp and decrypt it in
 	// the browser. The server never holds the passphrase or the plaintext; this
 	// just mirrors how real keybase hands the signer modal a private_key_encrypted
-	// blob. Today this value was simply discarded.
+	// blob.
 	if priv := r.FormValue("private_key"); priv != "" {
-		privateKeys.Set(sess.UID, priv, publicKey)
+		privateKeys.Set(caller.UID, priv, publicKey)
 	}
 	// Record the PGP key metadata so user/lookup can surface public_keys.primary
 	// and the profile "view public key" affordance (link-show-public / data-kid)
-	// works. A PGP public block is present for both keygen (private + public) and
-	// the public-only import (enter_public); NaCl device sibkeys have no PGP public
-	// block, so they're skipped. The client posts the OpenPGP fingerprint it
-	// computed; we store it verbatim (no OpenPGP parser here, consistent with the
-	// keygen posture).
+	// works. NaCl device sibkeys have no PGP public block, so they're skipped.
 	if isPGPPublicBlock(publicKey) {
-		privateKeys.SetPGP(sess.UID, r.FormValue("private_key"), publicKey, kid, normalizeFingerprint(r.FormValue("fingerprint")))
+		privateKeys.SetPGP(caller.UID, r.FormValue("private_key"), publicKey, kid, normalizeFingerprint(r.FormValue("fingerprint")))
 	}
 
 	// Eldest links are self-signed by definition (the key being added IS
@@ -760,11 +767,11 @@ func handleKeyAdd(w http.ResponseWriter, r *http.Request, users *UserStore, sess
 		"self_signed": selfSigned,
 		"sig_id":      sigID,
 		"ukbids": map[string]interface{}{
-			"1": deterministicUKBID(sess.UID, kid, 1),
-			"2": deterministicUKBID(sess.UID, kid, 2),
+			"1": deterministicUKBID(caller.UID, kid, 1),
+			"2": deterministicUKBID(caller.UID, kid, 2),
 		},
 	})
-	log.Printf("key/add: user=%s kid=%s type=%s self_signed=%v pubkey_len=%d", sess.Username, kid, linkType, selfSigned, len(publicKey))
+	log.Printf("key/add: user=%s kid=%s type=%s self_signed=%v pubkey_len=%d", caller.Username, kid, linkType, selfSigned, len(publicKey))
 }
 
 // deterministicUKBID returns a 32-hex (16-byte) deterministic identifier for

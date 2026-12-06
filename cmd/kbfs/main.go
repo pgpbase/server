@@ -216,6 +216,7 @@ func serveMD(conn net.Conn, mdStore *MDStore, keyHalfStore *KeyHalfStore, broker
 	handler := newMDServerWithBroker(mdStore, keyHalfStore, broker, subID)
 	handler.auth = newAuthSession(kbfsmd.ServerTokenServer, kbfsmd.ServerTokenExpireIn, apiURL)
 	handler.acl = acl
+	broker.SetReadCheck(subID, handler.checkRead)
 	if err := srv.Register(requireAuth(keybase1.MetadataProtocol(handler), handler.auth, anon)); err != nil {
 		log.Printf("md/register: %v", err)
 		_ = conn.Close()

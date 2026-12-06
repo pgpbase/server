@@ -141,18 +141,32 @@ func (m *mdServer) Authenticate(_ context.Context, signature string) (int, error
 
 func (m *mdServer) PutMetadata(_ context.Context, arg keybase1.PutMetadataArg) error {
 	// Decode the real TLF ID from the signed MD block so put/get cohere on the
-	// same key (real KBFS validates much more; we just deserialize).
+	// same key.
 	folderID := m.mdFolderID(arg)
+	rmds, decErr := kbfsmd.DecodeRootMetadataSigned(m.codec, tlf.ID{}, kbfsmd.MetadataVer(arg.MdBlock.Version), kbfsmd.ImplicitTeamsVer, arg.MdBlock.Block)
+	if decErr == nil && (rmds == nil || rmds.MD == nil) {
+		decErr = errors.New("empty MD")
+	}
+	// With checks on (-api-url) the MD must come from a writer (or be a
+	// valid rekey), be validly signed by the session's device
+	// (mdvalidate.go), and follow the head it is put on; see
+	// MDServerMemory.Put upstream.
+	check := func(*keybase1.MDBlock) error { return nil }
 	if m.acl != nil {
-		rmds, err := m.acl.decodeMD(arg.MdBlock)
-		if err != nil {
-			return kbfsmd.ServerErrorBadRequest{Reason: "undecodable MD: " + err.Error()}
+		if decErr != nil {
+			return kbfsmd.ServerErrorBadRequest{Reason: "undecodable MD: " + decErr.Error()}
 		}
 		var kid keybase1.KID
 		if m.auth != nil {
 			kid = m.auth.authenticatedKID()
 		}
-		if err := m.acl.canPut(folderID, m.callerUID(), kid, rmds, arg.WriterKeyBundle, arg.ReaderKeyBundle); err != nil {
+		err := m.acl.canPut(folderID, m.callerUID(), kid, rmds, arg.WriterKeyBundle, arg.ReaderKeyBundle)
+		if err == nil {
+			if verr := m.acl.validateSigned(folderID, m.callerUID(), kid, rmds, arg.WriterKeyBundle, arg.ReaderKeyBundle); verr != nil {
+				err = errBadMD{verr.Error()}
+			}
+		}
+		if err != nil {
 			log.Printf("md: PutMetadata folder=%s refused: %v", folderID, err)
 			var bad errBadMD
 			if errors.As(err, &bad) {
@@ -160,17 +174,47 @@ func (m *mdServer) PutMetadata(_ context.Context, arg keybase1.PutMetadataArg) e
 			}
 			return kbfsmd.ServerErrorWriteAccess{}
 		}
+		check = func(head *keybase1.MDBlock) error { return m.acl.checkSuccessor(head, rmds) }
 	}
-	m.store.Put(folderID, arg.MdBlock, arg.WriterKeyBundle, arg.ReaderKeyBundle)
+	// Unmerged MDs (a device's conflict branch) go to their branch, not the
+	// merged history.
+	bid, rev := "", int64(0)
+	if decErr == nil {
+		rev = int64(rmds.MD.RevisionNumber())
+		if rmds.MD.MergedStatus() == kbfsmd.Unmerged {
+			bid = rmds.MD.BID().String()
+		}
+	}
+	merged, err := m.store.PutChecked(folderID, bid, m.deviceKey(), rev, arg.MdBlock, arg.WriterKeyBundle, arg.ReaderKeyBundle, check)
+	if errors.Is(err, errNoBranchBase) {
+		err = kbfsmd.ServerError{Err: err}
+	}
+	if err != nil {
+		log.Printf("md: PutMetadata folder=%s branch=%q revision=%d refused: %v", folderID, bid, rev, err)
+		return err
+	}
 	m.storeBundles(folderID, arg.WriterKeyBundle, arg.ReaderKeyBundle)
-	rev := len(m.store.Range(folderID, 1, 0))
+	if bid != "" {
+		log.Printf("md: PutMetadata folder=%s branch=%s revision=%d (unmerged)", folderID, bid, rev)
+		return nil
+	}
 	log.Printf("md: PutMetadata folder=%s revisions=%d (total folders=%d)",
-		folderID, rev, m.store.FolderCount())
+		folderID, merged, m.store.FolderCount())
 	// Push the new revision to every daemon registered for this folder.
 	if m.broker != nil {
-		m.broker.Broadcast(folderID, int64(rev))
+		m.broker.Broadcast(folderID, int64(merged))
 	}
 	return nil
+}
+
+// deviceKey names the connection's device for its branch records (upstream
+// keys them by the device's crypt key; the session's signing KID is as
+// unique per device).
+func (m *mdServer) deviceKey() string {
+	if m.auth == nil {
+		return ""
+	}
+	return m.auth.authenticatedKID().String()
 }
 
 func (m *mdServer) GetMetadata(_ context.Context, arg keybase1.GetMetadataArg) (keybase1.MetadataResponse, error) {
@@ -195,6 +239,19 @@ func (m *mdServer) GetMetadata(_ context.Context, arg keybase1.GetMetadataArg) (
 	}
 	if err := m.checkRead(arg.FolderID); err != nil {
 		return keybase1.MetadataResponse{}, err
+	}
+	if arg.Unmerged {
+		// The device's own branch unless one is named (MDServerMemory
+		// checkGetParamsRLocked); no branch, no MDs.
+		bid := arg.BranchID
+		if bid == "" || bid == kbfsmd.NullBranchID.String() {
+			bid = m.store.DeviceBranch(arg.FolderID, m.deviceKey())
+		}
+		if bid == "" {
+			return keybase1.MetadataResponse{FolderID: arg.FolderID}, nil
+		}
+		blocks := m.store.BranchRange(arg.FolderID, bid, arg.StartRevision, arg.StopRevision)
+		return keybase1.MetadataResponse{FolderID: arg.FolderID, MdBlocks: blocks}, nil
 	}
 	blocks := m.store.Range(arg.FolderID, arg.StartRevision, arg.StopRevision)
 	return keybase1.MetadataResponse{FolderID: arg.FolderID, MdBlocks: blocks}, nil
@@ -238,7 +295,15 @@ func (m *mdServer) PruneBranch(_ context.Context, arg keybase1.PruneBranchArg) e
 	if err := m.checkWrite(arg.FolderID); err != nil {
 		return err
 	}
-	log.Printf("md: PruneBranch folder=%s branch=%s (emulator: no-op)", arg.FolderID, arg.BranchID)
+	if arg.BranchID == "" || arg.BranchID == kbfsmd.NullBranchID.String() {
+		return kbfsmd.ServerErrorBadRequest{Reason: "Invalid branch ID"}
+	}
+	// Like MDServerMemory.PruneBranch: forget the device's branch, keep its
+	// history. Pruning a branch that is not the device's current one is
+	// let through (upstream refuses it) so a daemon is never stuck.
+	if !m.store.PruneDeviceBranch(arg.FolderID, m.deviceKey(), arg.BranchID) {
+		log.Printf("md: PruneBranch folder=%s branch=%s: not this device's branch", arg.FolderID, arg.BranchID)
+	}
 	return nil
 }
 

@@ -95,6 +95,10 @@ type SigchainLink struct {
 	TeamID     string `json:"team_id,omitempty"`
 	UID        string `json:"uid,omitempty"`
 	Version    int    `json:"version"`
+	// PGPPublicKey is the armored PGP public key a key/add link delegated
+	// (its public_key argument), kept so later links signed by that key can
+	// be verified (link_verify_pgp.go).
+	PGPPublicKey string `json:"pgp_public_key,omitempty"`
 }
 
 func NewSigchainStore() *SigchainStore {

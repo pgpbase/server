@@ -61,7 +61,8 @@ The upstream client expects them on different ports (it dials `bserver.*` and `m
 | `getFolderHandle`, `getLatestFolderHandle` | Synthesized handle on first request, persisted in store |
 | `registerForUpdates` | Pushes new revisions to subscribed connections (`mdbroker.go`) |
 | `putKeys`, `getKey`, `deleteKey` | Server key halves; `getKey` releases a half only to the user and device it was stored for |
-| `pruneBranch`, `getFoldersForRekey`, `startImplicitTeamMigration` | No-ops with logging |
+| `pruneBranch` | Forgets the calling device's unmerged branch (as upstream's in-memory md server does) |
+| `getFoldersForRekey`, `startImplicitTeamMigration` | No-ops with logging |
 | `ping`, `ping2` | Liveness, returns server timestamp |
 | `getMerkleRoot*`, `getMerkleNode`, `findNextMD` | Canned merkle root (real merkle tree is out of scope) |
 | `setImplicitTeamModeForTest`, `forceMerkleBuildForTest` | No-ops |
@@ -85,7 +86,7 @@ With `-api-url` (as `run-all.sh` starts it), every block and metadata call is ch
 
 - **Merkle tree.** The MD server returns a canned merkle root for every query.
 - **Quota enforcement.** Every quota query returns generous defaults.
-- **MD validation.** Signatures and revision chaining of posted MDs are verified by the clients, not here.
+- **Parts of MD validation.** With `-api-url`, `putMetadata` checks signatures (`IsValidAndSigned`, `IsLastModifiedBy`) and revision chaining (`CheckValidSuccessorForServer`, returning the conflict errors the daemon resolves), and keeps unmerged branches apart (`mdvalidate.go`, `mdstore.go`). Not checked: a put's lock context, that a copied writer signature belongs to the writer, and handle changes between revisions. Pruned branches are kept, as upstream does. Without `-api-url` nothing is checked.
 
 ## Why this works without importing libkbfs
 
