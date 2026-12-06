@@ -372,7 +372,7 @@ func (h *harness) shutdown(removeArtifacts bool) {
 			_ = os.RemoveAll(d)
 		}
 		// Logs and state dirs are intentionally kept even on success for
-		// post-mortem; the caller can `make clean-integration` to wipe them.
+		// post-mortem; the next run starts from fresh ones.
 	}
 }
 

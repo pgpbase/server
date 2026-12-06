@@ -1,19 +1,18 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 dw5 and the pgpbase contributors
 
-// Package main is the entrypoint for the Keybase chat server emulator.
+// Package main is the entrypoint for the Keybase chat server.
 //
-// Two TLS listeners, each speaking framed-msgpack-RPC:
+// Listeners, each speaking framed-msgpack-RPC:
 //
 //	-gregor-addr  serves gregor.1.auth + gregor.1.incoming + chat.1.remote
 //	-chat-addr    optional (off by default): a chat-only port, gregor.1.auth +
 //	              chat.1.remote, with the same session checks
 //
-// Together these cover the server-facing surface for chat. Notifications
-// (server → client push via gregor.1.outgoing.broadcastMessage) are not
-// emitted by the emulator — registerForUpdates-style subscriptions are
-// stored but never fire. Clients that poll (SyncAll, GetInboxRemote) still
-// see new messages.
+// plus the attachments HTTP store (-attachments-addr), which also carries
+// the loopback /__emulator/* admin routes. Chat activity and gregor items
+// are pushed to the members' open gregor connections
+// (gregor.1.outgoing.broadcastMessage); see README.md.
 package main
 
 import (

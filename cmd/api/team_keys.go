@@ -99,6 +99,7 @@ const (
 	teamApplicationSALTPACK          = 3
 	teamApplicationGITMetadata       = 4
 	teamApplicationSeitanInviteToken = 5
+	teamApplicationKVStore           = 7
 )
 
 // teamReaderKeyMasks returns one 32-byte mask per (app, generation) pair
@@ -124,6 +125,7 @@ func teamReaderKeyMasks(teamID string, maxGen int) []map[string]interface{} {
 		teamApplicationSALTPACK,
 		teamApplicationGITMetadata,
 		teamApplicationSeitanInviteToken,
+		teamApplicationKVStore,
 	}
 	out := make([]map[string]interface{}, 0, len(apps)*maxGen)
 	for gen := 1; gen <= maxGen; gen++ {

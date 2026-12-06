@@ -93,7 +93,7 @@ func main() {
 	log.Print("integration-test: PASS")
 }
 
-func run(ctx context.Context, f cliFlags) error {
+func run(ctx context.Context, f cliFlags) (err error) {
 	// Preflight: pin check.
 	if f.pinCheck {
 		if err := checkUpstreamPin(f.repoRoot, f.upstreamRoot); err != nil {
@@ -108,7 +108,8 @@ func run(ctx context.Context, f cliFlags) error {
 
 	h := newHarness(f)
 	defer func() {
-		passed := !errors.Is(ctx.Err(), context.DeadlineExceeded)
+		// Keep the daemon homes for forensics when the run failed or timed out.
+		passed := err == nil && !errors.Is(ctx.Err(), context.DeadlineExceeded)
 		h.shutdown(passed && !f.keepArtifacts)
 	}()
 

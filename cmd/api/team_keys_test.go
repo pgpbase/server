@@ -165,8 +165,8 @@ func TestTeamReaderKeyMasks_CoversAllGensUpToMax(t *testing.T) {
 func TestTeamReaderKeyMasks_MaxGenClampedToOne(t *testing.T) {
 	const teamID = "5e1f0000000000000000000000000024"
 	masks := teamReaderKeyMasks(teamID, 0)
-	if len(masks) != 5 {
-		t.Fatalf("expected 5 masks (one per required app) for maxGen=0; got %d", len(masks))
+	if len(masks) != 6 {
+		t.Fatalf("expected 6 masks (one per required app) for maxGen=0; got %d", len(masks))
 	}
 	for _, m := range masks {
 		if m["generation"].(int) != 1 {

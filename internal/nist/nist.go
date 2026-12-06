@@ -117,25 +117,32 @@ const (
 // KIDs of the claimed user's keys) and its validity window. It returns the
 // uid hex the token was issued for.
 func Verify(headerValue string, kidsFor func(uidHex string) []string, now time.Time) (string, error) {
+	uid, _, err := VerifyDevice(headerValue, kidsFor, now)
+	return uid, err
+}
+
+// VerifyDevice is Verify that also returns the hex device ID the signed
+// token names.
+func VerifyDevice(headerValue string, kidsFor func(uidHex string) []string, now time.Time) (uidHex, deviceIDHex string, err error) {
 	raw, err := base64.StdEncoding.DecodeString(headerValue)
 	if err != nil {
-		return "", fmt.Errorf("base64 decode: %w", err)
+		return "", "", fmt.Errorf("base64 decode: %w", err)
 	}
 	var s sig
 	if err := codec.NewDecoderBytes(raw, codecHandle()).Decode(&s); err != nil {
-		return "", fmt.Errorf("msgpack decode: %w", err)
+		return "", "", fmt.Errorf("msgpack decode: %w", err)
 	}
 	if s.Version != nistVersion || s.Mode != nistModeSignature || len(s.Payload.UID) == 0 {
-		return "", fmt.Errorf("not a long-form client NIST (version %d mode %d)", s.Version, s.Mode)
+		return "", "", fmt.Errorf("not a long-form client NIST (version %d mode %d)", s.Version, s.Mode)
 	}
 	if len(s.Sig) != len(kbcrypto.NaclSignature{}) {
-		return "", fmt.Errorf("bad NIST signature length %d", len(s.Sig))
+		return "", "", fmt.Errorf("bad NIST signature length %d", len(s.Sig))
 	}
 	gen := time.Unix(s.Payload.Generated, 0)
 	if now.Before(gen.Add(-5*time.Minute)) || now.After(gen.Add(time.Duration(s.Payload.Lifetime)*time.Second)) {
-		return "", fmt.Errorf("NIST outside its validity window")
+		return "", "", fmt.Errorf("NIST outside its validity window")
 	}
-	uidHex := hex.EncodeToString(s.Payload.UID)
+	uidHex = hex.EncodeToString(s.Payload.UID)
 	var nsig kbcrypto.NaclSignature
 	copy(nsig[:], s.Sig)
 	for _, k := range kidsFor(uidHex) {
@@ -150,12 +157,12 @@ func Verify(headerValue string, kidsFor func(uidHex string) []string, now time.T
 		}
 		var packed []byte
 		if err := codec.NewEncoderBytes(&packed, kbcrypto.CodecHandle()).Encode(p); err != nil {
-			return "", err
+			return "", "", err
 		}
 		info := kbcrypto.NaclSigInfo{Kid: kid, Sig: nsig, Payload: packed, Version: 2, Prefix: kbcrypto.SignaturePrefixNIST}
 		if _, err := info.Verify(); err == nil {
-			return uidHex, nil
+			return uidHex, hex.EncodeToString(s.Payload.DeviceID), nil
 		}
 	}
-	return "", fmt.Errorf("NIST signature not by a key of uid %s", uidHex)
+	return "", "", fmt.Errorf("NIST signature not by a key of uid %s", uidHex)
 }

@@ -2286,22 +2286,15 @@ func runCliSurfaceBatch(ctx context.Context, h *harness, teamID, teamName string
 	}
 	log.Printf("scenario: downgrade/{team,key,sig} POST envelopes echo merkle/root's seqno+hash_meta + mint fresh 32-hex lease_ids")
 
-	// Step 503: team/storage POST→GET round trip + revision conflict
-	// + team/storage/list aggregation. The daemon's kvstore
-	// PutKVEntry / GetKVEntry / ListKVEntries hits this endpoint
-	// trio; Step 335 only smoke-tested the GET-on-absent branch.
-	// Direct-HTTP probe sidesteps the existing KVStore wall (which
-	// blocks the daemon-driven kv-put flow on missing
-	// TeamApplication_KVSTORE keyset in team/get) and asserts the
-	// storage subsystem itself is well-formed: round-trip on
-	// ciphertext, revision monotonic advance, SCTeamStorageWrongRevision
-	// = 2760 on stale revision POST, list aggregates entries.
+	// Step 503: team/storage and team/storage/list refuse a non-member
+	// (2623, no data). Members' round trip runs through a real daemon in
+	// Step 230a.
 	tstoreCtx, cancelTstore := context.WithTimeout(ctx, 60*time.Second)
 	defer cancelTstore()
-	if err := probeTeamStorageRoundTrip(tstoreCtx, h.apiURL()); err != nil {
-		return fmt.Errorf("team/storage round trip probe: %w", err)
+	if err := probeTeamStorageNonMember(tstoreCtx, h.apiURL()); err != nil {
+		return fmt.Errorf("team/storage non-member probe: %w", err)
 	}
-	log.Printf("scenario: team/storage POST→GET round trip persists ciphertext+revision; stale rev returns 2760; team/storage/list aggregates")
+	log.Printf("scenario: team/storage GET/POST/DELETE and list refuse a non-member with 2623")
 
 	// Step 504: user/set_blocks JSON bulk POST → user/get_blocks
 	// read. handleUserSetBlocks (auxiliary_handlers.go:1624) accepts
@@ -11823,34 +11816,12 @@ func probeDowngradeLeaseEnvelopes(ctx context.Context, apiURL string) error {
 	return nil
 }
 
-// probeTeamStorageRoundTrip exercises handleTeamStorage's GET and
-// POST branches plus handleTeamStorageList's aggregation. The
-// daemon's kvstore subsystem (service/kvstore_handler.go +
-// libkb/kvstore) is gated upstream of these endpoints by team-
-// application key loading, which the emulator can't currently
-// satisfy (see [[project-team-storage]] / WORKQUEUE walled
-// KVStore put/get item). But the HTTP endpoints themselves are
-// well-formed and the probe exercises them directly to lock in
-// the wire contract:
-//
-//	(a) signup; login;
-//	(b) pre-write GET on (team_id, namespace, entry_key) →
-//	    revision:0 + ciphertext:nil + zero-filled uid/device_id
-//	    placeholders (the daemon's revision=0 short-circuit
-//	    ignores them);
-//	(c) POST with revision:1 + ciphertext payload → returns
-//	    {revision:1};
-//	(d) GET → revision:1 + ciphertext echo + correct
-//	    team_id/namespace/entry_key tags;
-//	(e) POST revision:2 + new ciphertext → returns {revision:2};
-//	(f) GET → revision:2 + new ciphertext;
-//	(g) stale POST (revision:2 again, but stored is 2) →
-//	    SCTeamStorageWrongRevision=2760 + KVTeamStorageWrongRevision
-//	    + revision:2 echoed back (kvstore retry handler reads it
-//	    to bump and re-post);
-//	(h) post another key in same namespace → team/storage/list
-//	    returns both entry_keys with their current revisions.
-func probeTeamStorageRoundTrip(ctx context.Context, apiURL string) error {
+// probeTeamStorageNonMember checks that team/storage (GET, POST, DELETE)
+// and team/storage/list refuse a signed-in user who is not a member of the
+// team: 2623 TEAM_READ_ERROR and no entry data. The member round trip
+// (put, get, list, delete through a real daemon) is Step 230a in
+// scenario_login_chat_push.go.
+func probeTeamStorageNonMember(ctx context.Context, apiURL string) error {
 	name := fmt.Sprintf("ts%d", time.Now().UnixNano()%1_000_000)
 	if err := postFormStatus(ctx, apiURL+"/_/api/1.0/signup.json", url.Values{
 		"username":   []string{name},
@@ -11863,210 +11834,63 @@ func probeTeamStorageRoundTrip(ctx context.Context, apiURL string) error {
 	if err != nil {
 		return fmt.Errorf("login: %w", err)
 	}
-
-	// Use a stable per-probe team_id so we don't collide with seeded
-	// state. team_id format is 16-byte hex + a type byte (24 ⇒
-	// regular team). Use a randomized 14-byte prefix to keep the
-	// per-test namespace isolated.
+	// A team this user has never been in: alice's seeded root team ID
+	// shape is irrelevant; any chain-less or foreign ID must be refused.
 	teamID := fmt.Sprintf("ts%012d24", time.Now().UnixNano()%1_000_000_000_000)
-	namespace := "test-ns"
-
-	type storageEnv struct {
-		Status struct {
-			Code int    `json:"code"`
-			Name string `json:"name"`
-		} `json:"status"`
-		TeamID     string  `json:"team_id"`
-		Namespace  string  `json:"namespace"`
-		EntryKey   string  `json:"entry_key"`
-		Revision   int     `json:"revision"`
-		Ciphertext *string `json:"ciphertext"`
-	}
-	getStorage := func(label, entryKey string) (storageEnv, error) {
-		u := fmt.Sprintf("%s/_/api/1.0/team/storage.json?team_id=%s&namespace=%s&entry_key=%s",
-			apiURL, teamID, namespace, entryKey)
-		body, err := getJSON(ctx, u, sess)
-		if err != nil {
-			return storageEnv{}, fmt.Errorf("%s GET: %w", label, err)
-		}
-		var env storageEnv
-		if err := json.Unmarshal([]byte(body), &env); err != nil {
-			return storageEnv{}, fmt.Errorf("%s decode: %w (body=%s)", label, err, body)
-		}
-		return env, nil
-	}
-	postStorage := func(label, entryKey, ciphertext string, revision int) (storageEnv, error) {
-		form := url.Values{
-			"team_id":      []string{teamID},
-			"namespace":    []string{namespace},
-			"entry_key":    []string{entryKey},
-			"ciphertext":   []string{ciphertext},
-			"revision":     []string{fmt.Sprintf("%d", revision)},
-			"team_key_gen": []string{"1"},
-		}
-		req, err := http.NewRequestWithContext(ctx, http.MethodPost,
-			apiURL+"/_/api/1.0/team/storage.json", strings.NewReader(form.Encode()))
-		if err != nil {
-			return storageEnv{}, fmt.Errorf("%s build: %w", label, err)
-		}
-		req.Header.Set("X-Keybase-Session", sess)
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		resp, err := http.DefaultClient.Do(req)
-		if err != nil {
-			return storageEnv{}, fmt.Errorf("%s do: %w", label, err)
-		}
-		defer resp.Body.Close()
-		raw, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-		if err != nil {
-			return storageEnv{}, fmt.Errorf("%s read: %w", label, err)
-		}
-		var env storageEnv
-		if err := json.Unmarshal(raw, &env); err != nil {
-			return storageEnv{}, fmt.Errorf("%s decode: %w (body=%s)", label, err, raw)
-		}
-		return env, nil
-	}
-
-	const entryKey = "alpha"
-
-	// (b) pre-write GET → revision:0 + ciphertext:nil.
-	pre, err := getStorage("pre-write", entryKey)
-	if err != nil {
-		return err
-	}
-	if pre.Status.Code != 0 {
-		return fmt.Errorf("pre-write: expected OK, got code=%d", pre.Status.Code)
-	}
-	if pre.Revision != 0 {
-		return fmt.Errorf("pre-write: expected revision:0, got %d", pre.Revision)
-	}
-	if pre.Ciphertext != nil {
-		return fmt.Errorf("pre-write: expected ciphertext:null, got %v", pre.Ciphertext)
-	}
-
-	// (c) POST rev=1.
-	ct1 := "ciphertext-v1-" + strings.Repeat("aa", 16)
-	put1, err := postStorage("put-rev1", entryKey, ct1, 1)
-	if err != nil {
-		return err
-	}
-	if put1.Status.Code != 0 {
-		return fmt.Errorf("put-rev1: expected OK, got code=%d name=%s", put1.Status.Code, put1.Status.Name)
-	}
-	if put1.Revision != 1 {
-		return fmt.Errorf("put-rev1: expected revision:1, got %d", put1.Revision)
-	}
-
-	// (d) GET → revision:1 + ciphertext echo + tags match.
-	get1, err := getStorage("get-rev1", entryKey)
-	if err != nil {
-		return err
-	}
-	if get1.Revision != 1 {
-		return fmt.Errorf("get-rev1: expected revision:1, got %d", get1.Revision)
-	}
-	if get1.Ciphertext == nil || *get1.Ciphertext != ct1 {
-		got := "<nil>"
-		if get1.Ciphertext != nil {
-			got = *get1.Ciphertext
-		}
-		return fmt.Errorf("get-rev1: ciphertext=%q, want %q", got, ct1)
-	}
-	if get1.TeamID != teamID {
-		return fmt.Errorf("get-rev1: team_id=%q, want %q", get1.TeamID, teamID)
-	}
-	if get1.Namespace != namespace {
-		return fmt.Errorf("get-rev1: namespace=%q, want %q", get1.Namespace, namespace)
-	}
-	if get1.EntryKey != entryKey {
-		return fmt.Errorf("get-rev1: entry_key=%q, want %q", get1.EntryKey, entryKey)
-	}
-
-	// (e) POST rev=2.
-	ct2 := "ciphertext-v2-" + strings.Repeat("bb", 16)
-	put2, err := postStorage("put-rev2", entryKey, ct2, 2)
-	if err != nil {
-		return err
-	}
-	if put2.Revision != 2 {
-		return fmt.Errorf("put-rev2: expected revision:2, got %d", put2.Revision)
-	}
-
-	// (f) GET → revision:2 + new ciphertext.
-	get2, err := getStorage("get-rev2", entryKey)
-	if err != nil {
-		return err
-	}
-	if get2.Revision != 2 {
-		return fmt.Errorf("get-rev2: expected revision:2, got %d", get2.Revision)
-	}
-	if get2.Ciphertext == nil || *get2.Ciphertext != ct2 {
-		got := "<nil>"
-		if get2.Ciphertext != nil {
-			got = *get2.Ciphertext
-		}
-		return fmt.Errorf("get-rev2: ciphertext=%q, want %q", got, ct2)
-	}
-
-	// (g) stale POST → SCTeamStorageWrongRevision=2760.
-	stale, err := postStorage("stale-put", entryKey, ct2, 2)
-	if err != nil {
-		return err
-	}
-	if stale.Status.Code != 2760 {
-		return fmt.Errorf("stale-put: expected SCTeamStorageWrongRevision=2760, got code=%d name=%s",
-			stale.Status.Code, stale.Status.Name)
-	}
-	if stale.Status.Name != "KVTeamStorageWrongRevision" {
-		return fmt.Errorf("stale-put: expected KVTeamStorageWrongRevision, got %q", stale.Status.Name)
-	}
-	if stale.Revision != 2 {
-		return fmt.Errorf("stale-put: expected revision:2 echo (retry hint), got %d", stale.Revision)
-	}
-
-	// (h) post a second key + list aggregates.
-	const otherKey = "beta"
-	if _, err := postStorage("put-beta-rev1", otherKey, "ciphertext-beta", 1); err != nil {
-		return err
-	}
-	listURL := fmt.Sprintf("%s/_/api/1.0/team/storage/list.json?team_id=%s&namespace=%s",
-		apiURL, teamID, namespace)
-	listBody, err := getJSON(ctx, listURL, sess)
-	if err != nil {
-		return fmt.Errorf("team/storage/list GET: %w", err)
-	}
-	var listEnv struct {
+	q := url.Values{"team_id": {teamID}, "namespace": {"test-ns"}, "entry_key": {"k1"}}
+	type env struct {
 		Status struct {
 			Code int `json:"code"`
 		} `json:"status"`
-		TeamID    string `json:"team_id"`
-		Namespace string `json:"namespace"`
-		EntryKeys []struct {
-			EntryKey string `json:"entry_key"`
-			Revision int    `json:"revision"`
-		} `json:"entry_keys"`
+		Revision   int     `json:"revision"`
+		Ciphertext *string `json:"ciphertext"`
+		EntryKeys  []any   `json:"entry_keys"`
 	}
-	if err := json.Unmarshal([]byte(listBody), &listEnv); err != nil {
-		return fmt.Errorf("list decode: %w (body=%s)", err, listBody)
+	call := func(label, method, path string, form url.Values) error {
+		var body io.Reader
+		u := apiURL + "/_/api/1.0/" + path
+		if method == http.MethodGet || method == http.MethodDelete {
+			u += "?" + form.Encode()
+		} else {
+			body = strings.NewReader(form.Encode())
+		}
+		req, err := http.NewRequestWithContext(ctx, method, u, body)
+		if err != nil {
+			return err
+		}
+		if body != nil {
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		}
+		req.Header.Set("X-Keybase-Session", sess)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			return fmt.Errorf("%s: %w", label, err)
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
+		var e env
+		if err := json.Unmarshal(raw, &e); err != nil {
+			return fmt.Errorf("%s decode: %w (body=%s)", label, err, raw)
+		}
+		if e.Status.Code != 2623 || e.Ciphertext != nil || e.Revision != 0 || len(e.EntryKeys) != 0 {
+			return fmt.Errorf("%s: non-member got code=%d body=%s, want 2623 and no data", label, e.Status.Code, raw)
+		}
+		return nil
 	}
-	if listEnv.Status.Code != 0 {
-		return fmt.Errorf("list: expected OK, got code=%d", listEnv.Status.Code)
-	}
-	if listEnv.TeamID != teamID || listEnv.Namespace != namespace {
-		return fmt.Errorf("list: tags mismatch (got team_id=%q namespace=%q)", listEnv.TeamID, listEnv.Namespace)
-	}
-	if len(listEnv.EntryKeys) != 2 {
-		return fmt.Errorf("list: expected 2 entries, got %d (%+v)", len(listEnv.EntryKeys), listEnv.EntryKeys)
-	}
-	revByKey := map[string]int{}
-	for _, e := range listEnv.EntryKeys {
-		revByKey[e.EntryKey] = e.Revision
-	}
-	if revByKey[entryKey] != 2 {
-		return fmt.Errorf("list: %q revision=%d, want 2", entryKey, revByKey[entryKey])
-	}
-	if revByKey[otherKey] != 1 {
-		return fmt.Errorf("list: %q revision=%d, want 1", otherKey, revByKey[otherKey])
+	post := url.Values{"team_id": {teamID}, "namespace": {"test-ns"}, "entry_key": {"k1"},
+		"ciphertext": {"Y2lwaGVy"}, "revision": {"1"}, "team_key_gen": {"1"}}
+	for _, c := range []struct {
+		label, method, path string
+		form                url.Values
+	}{
+		{"GET", http.MethodGet, "team/storage.json", q},
+		{"POST", http.MethodPost, "team/storage.json", post},
+		{"DELETE", http.MethodDelete, "team/storage.json", url.Values{"team_id": {teamID}, "namespace": {"test-ns"}, "entry_key": {"k1"}, "revision": {"2"}}},
+		{"list", http.MethodGet, "team/storage/list.json", url.Values{"team_id": {teamID}, "namespace": {"test-ns"}}},
+	} {
+		if err := call(c.label, c.method, c.path, c.form); err != nil {
+			return err
+		}
 	}
 	return nil
 }

@@ -610,8 +610,9 @@ func handleSeedEndangeredTLF(w http.ResponseWriter, r *http.Request) {
 // the team's current roles as {"status":"ok","team_id":..,"roles":{"<uid>":
 // <role>}}, role numbers as keybase1.TeamRole (1=reader, 2=writer, 3=admin,
 // 4=owner, 5=bot, 6=restricted_bot), read from the team chain player state
-// (SigchainStore.TeamRoles): ancestor-team owners and admins included as
-// implicit admins, removed members and deleted teams left out, and
+// (SigchainStore.TeamExplicitRoles): explicit members only, as upstream
+// gives team folders to Members(), so a parent's implicit admins are left
+// out, as are removed members and deleted teams; and
 // ptk_encryption_kid the newest per-team key's encryption KID. ?tlf_id=<id> instead names a team
 // folder: a team-backed TLF ID is the team ID with its last two bytes
 // replaced by epoch and type (kbfs/tlf.MakeIDFromTeam), so the team whose ID

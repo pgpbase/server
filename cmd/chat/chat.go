@@ -18,9 +18,9 @@ import (
 	keybase1 "github.com/keybase/client/go/protocol/keybase1"
 )
 
-// chatRemote implements chat1.RemoteInterface (51 methods). The core 12
-// methods that drive an actual chat flow have real implementations; the
-// remaining ~39 are stubs returning empty results or "not supported" errors.
+// chatRemote implements chat1.RemoteInterface. The methods a chat flow
+// needs have real implementations; the rest return empty results (see
+// README.md for which).
 type chatRemote struct {
 	store          *Store
 	broker         *Broker      // nil disables push notifications

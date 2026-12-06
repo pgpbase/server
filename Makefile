@@ -76,7 +76,7 @@ $(TLS_DIR)/server.crt:
 	./scripts/gencert.sh $(TLS_DIR)
 
 spec: $(BIN_DIR)/openapi-extract # regenerate spec/keybase-api.openapi.json
-	./$(BIN_DIR)/openapi-extract
+	./$(BIN_DIR)/openapi-extract -client $(UPSTREAM_ROOT) -upstream $$(cat cmd/integration-test/upstream_pin.txt)
 
 run: build certs # start api, kbfs and chat in the background (api/gregor plain unless TLS=1; kbfs always TLS)
 	@mkdir -p $(LOG_DIR) $(STATE_DIR)/api $(STATE_DIR)/kbfs $(STATE_DIR)/chat

@@ -1,93 +1,69 @@
 # chat server
 
-A standalone server that speaks the Keybase chat wire protocols: `gregor.1.auth` + `gregor.1.incoming` (notification/state) and `chat.1.remote` (the actual chat service).
+Chat, gregor (the push channel and per-user notification state) and the attachment store, in one binary.
 
-## Status (v2 — push notifications)
+## Listeners
 
-Working. Both protocols implemented over framed-msgpack-RPC + TLS. Three round-trip tests cover the full happy path: create a conversation, post a message, fetch the inbox, fetch the thread, **and now also broadcast pushes back to subscribers over their open gregor connection**.
-
-```
-go test ./cmd/chat -v
-=== RUN   TestChatRoundTrip       (serverNow → newConv → post → inbox → thread → markRead)
---- PASS: TestChatRoundTrip (0.01s)
-=== RUN   TestPushNotification    (gregor sub → chat post → gregor push received)
---- PASS: TestPushNotification (0.11s)
-=== RUN   TestGregorRoundTrip     (authenticateSessionToken, ping)
---- PASS: TestGregorRoundTrip (0.00s)
-PASS
-```
-
-The push test proves the bidirectional path: client A dials gregor and registers a `gregor.1.outgoing.broadcastMessage` handler on its end, client B dials chat and calls `postRemote`, the chat handler triggers a broker broadcast that travels back over A's already-open gregor connection to A's handler. Real go-framed-msgpack-rpc multiplexes both directions on the same transport.
-
-## Wire protocols
-
-| Service | Protocol name | Methods | Source AVDL |
-|---|---|---|---|
-| Gregor auth | `gregor.1.auth` | 1 | `protocol/avdl/gregor1/auth.avdl` |
-| Gregor incoming | `gregor.1.incoming` | 10 | `protocol/avdl/gregor1/incoming.avdl` |
-| Chat remote | `chat.1.remote` | 51 | `protocol/avdl/chat1/remote.avdl` |
-
-Both protocols are imported as the upstream-generated Go code (`go/protocol/{gregor1,chat1}/*.go`) via the existing `go.mod` replace directive on `github.com/keybase/client/go`. On-the-wire bytes are byte-identical to what the upstream client dials.
-
-## Topology
-
-One binary; the daemon uses one TLS listener.
-
-- `-gregor-addr` (default `:9911`) — Gregor (auth + incoming + chat remote on the same connection)
-- `-chat-addr` (default empty = off) — optional chat-only port for isolated tests (chat remote + gregor auth), with the same session checks
-
-Every connection must authenticate (`chat.1.remote.syncAll`, as the daemon's OnConnect does first, or `gregor.1.auth.authenticateSessionToken`) before any chat or gregor-state call except `ping`/`version`; with `-api-url` the session NIST must verify against the user's keys. Chat calls then act only on conversations that uid belongs to, and gregor state calls only on that uid.
-
-The defaults mirror the upstream `DevelGregorServerURI = fmprpc://localhost:9911` / `DevelMpackAPIServerURI = fmprpc://localhost:9914` constants — pick the dev ports so a `KEYBASE_RUN_MODE=devel` client finds the emulator without config changes (except for the chat port which upstream defaults to a different number per build flavor).
-
-## What's implemented vs stubbed
-
-**chat.1.remote (51 methods)** — 12 with real behavior:
-
-| Method | Behavior |
-|---|---|
-| `serverNow` | Returns server timestamp |
-| `newConversationRemote` / `newConversationRemote2` | Creates a conv (random 16-byte ConvID), stores the intro `TLFMessage` as msg #1 |
-| `postRemote` | Appends MessageBoxed, assigns monotonic MessageID, returns `MessageServerHeader` |
-| `getInboxRemote` | Returns all stored conversations + current inbox version (VERSIONHIT if client's vers is current) |
-| `getThreadRemote` | Returns messages newest-first, honors `Pagination.Num` |
-| `getMessagesRemote` | Filters thread to specific message IDs |
-| `markAsRead` | Updates per-(conv,uid) read pointer |
-| `getInboxVersion` | Returns current inbox version counter |
-| `getUnreadUpdateFull` | Returns current inbox vers (empty badge state) |
-| `syncInbox` / `syncChat` / `syncAll` | Honors version comparison; returns full conv list as INCREMENTAL |
-
-The remaining 39 methods are stubs: `getS3Params` / `s3Sign` return zero values (attachments not supported), join/leave/preview/delete-conversation are no-ops, bot commands and retention-policy methods return empty results, etc. None of them error; clients see empty/successful responses.
-
-**gregor.1.auth (1 method)**: `authenticateSessionToken` verifies the NIST (with `-api-url`; otherwise trusts the uid it names) and refuses anything else.
-
-**gregor.1.incoming (10 methods)**: `ping → "pong"`, `version → "emulator-v1"`. The state/consume/describe methods all return empty/no-op — the emulator does not yet maintain gregor state or deliver push notifications.
-
-## Admin / test fixtures — `/__emulator/*` (on the attachments HTTP port)
-
-Test-only introspection endpoints, mounted on the same HTTP port as the attachment store (`-attachments-addr`, default `:9913`). Not part of the chat wire protocol. Used by `cmd/integration-test/` as the fast oracle for push-verification.
-
-| Path | Method | Behavior |
+| Flag | Default | Serves |
 |---|---|---|
-| `/__emulator/broker_state?uid=<hex>` | GET | Returns the recent (capped at 128) chat-activity broadcasts the broker dispatched on behalf of the given UID, as `{uid, count, deliveries:[{conv_id, msg_id, ctime_unix},...]}`. UIDs are populated when (a) a member set was supplied with the broadcast or (b) the subscriber explicitly authed in the fallback-to-all case. |
+| `-gregor-addr` | `:9911` | framed-msgpack-RPC: `gregor.1.auth`, `gregor.1.incoming` and `chat.1.remote` on the same connection, as the daemon uses it (`go/service/gregor.go`). Pushes go back over that connection as `gregor.1.outgoing.broadcastMessage`. |
+| `-chat-addr` | off | an extra chat-only port (`gregor.1.auth`, `chat.1.remote`) with the same checks; the daemon never uses it, the integration test starts it |
+| `-attachments-addr` | `:9913` | plain HTTP: the S3-shaped attachment store, and the `/__emulator/*` admin routes |
 
-## Build & Run
+The RPC ports use TLS unless `-no-tls` is given (the daemon's devel mode dials `fmprpc://`). `-cert`/`-key` load a PEM pair; if the files don't exist, or no paths are given, a self-signed certificate is generated (and written to the paths when given).
+
+Other flags: `-attachments-url` (base URL handed to clients for uploads, default `http://localhost<attachments-addr>`), `-state-dir`, `-blob-store`, `-api-url` and `-api-ca` (below). `scripts/run-all.sh` shows a full command line:
 
 ```sh
-go build ./cmd/chat
-./chat server                                            # gregor :9911, ephemeral cert
-./chat server -gregor-addr :9911 -chat-addr :9912 \
-    -cert ./server.crt -key ./server.key                   # persist cert to disk
+./bin/chat -gregor-addr :9911 -attachments-addr :9913 -attachments-url http://localhost:9913 \
+    -no-tls -state-dir state/chat -api-url http://localhost:3000
 ```
 
-## What's NOT in v2
+## Sessions and access
 
-- **Per-UID subscription scoping.** The broker fans every chat.activity broadcast out to every connected gregor subscriber. Real Keybase filters by UID + per-team membership so users only see notifications for conversations they're in.
-- **Attachments.** `getS3Params` returns zero values, so the client gets an error when it tries to upload. The chat happy path for text messages works; attachments don't.
-- **Real encryption.** The emulator stores `MessageBoxed.HeaderCiphertext` / `BodyCiphertext` as opaque blobs and returns them verbatim. Real Keybase relies on TLF crypto for E2EE — the emulator preserves the bytes but does no validation.
-- **Persistence.** Conversations and messages are in `map[string]*conversationState`. Restart loses all chat history.
-- **Team conversations.** `membersType` is recorded but team-specific behavior (team retention, role enforcement, channel creation) is stubbed.
-- **Search / pagination cursors.** `Pagination.Next` / `.Previous` cursors are ignored — only `Num` is honored.
-- **Bot commands, unfurls, ephemeral messages, reactions, edits, deletes.** All stubbed.
+A connection must identify itself before any chat call and before the gregor state calls: through `chat.1.remote.syncAll` (what current daemons send first) or `gregor.1.auth.authenticateSessionToken`. With `-api-url` the session NIST must verify against the user's active keys from the api; without it, the uid the client names is trusted (development and unit tests only). `ping` and `version` need no identity.
 
-These prevent some flagship features (sending images, search, real teams) from working, but **the core text-chat happy path is real**: create a conv, post a text message, fetch it back.
+After that, every call acts as the connection's user (`conn_scope.go`):
+
+- Conversations are visible to their members. For an explicit team's conversation that is every member of the team, so a member sees every channel and can join it. Team membership comes from the api, which posts it to `/__emulator/explicit_team` after team links that create a team, change its members, rename or delete it.
+- Implicit-team conversations (`alice,bob`, `alice,bob#carol`) get their members from the TLF name. Only a member may create a conversation, and a second member creating the same one gets the existing conversation back.
+- Gregor state calls (`sync`, `state`, `consumeMessage`, ...) must name the connection's own uid.
+- Pushes go only to connections of the conversation's members. The inbox version is kept per user.
+
+## chat.1.remote
+
+Of the 53 methods, these do real work: `newConversationRemote`, `newConversationRemote2`, `getInboxRemote`, `getThreadRemote`, `getMessagesRemote`, `postRemote` (stores the boxed message and pushes `chat.activity` to the members), `markAsRead`, `markAsReadBatch`, `getUnreadlineRemote`, `getInboxVersion`, `getUnreadUpdateFull`, `syncInbox`, `syncChat`, `syncAll` (also returns the user's gregor state), `serverNow`, `getS3Params` and `s3Sign` (attachments), `setConvRetention` and `setTeamRetention` (stored and pushed to members), `setConvMinWriterRole`, `validateTeamGitChatConv`.
+
+The other 32 return empty results without error: join, leave, preview, delete and remove-from-conversation, bot commands, default team channels, `getTLFConversations`, typing notifications, app notification settings, share posts, and the rest.
+
+Messages are stored as the clients box them; the server never sees plaintext. Edits, deletes, reactions, attachments metadata, exploding messages and channel join/leave are messages the clients post like any other. Search and unfurling run in the client.
+
+## gregor
+
+`gregor.1.incoming` keeps each user's in-band items (`gregor_store.go`): `consumeMessage` applies creations and dismissals, and `sync`, `state` and `stateByCategoryPrefix` serve what is left. The api creates items through `/__emulator/gregor_item`: `kbfs.favorites` after a favorites change, and `team.change`, `team.exit`, `team.rename`, `team.delete` and `team.newly_added_to_team` after team links. They are stored and pushed to the user's live connections. `ping` answers `pong`.
+
+## Attachments
+
+`attachments.go` serves the S3 calls the daemon's S3 client makes: single PUTs, multipart uploads (the daemon uses them above 5 MB), GETs with ranges, DELETE. One object is capped at 1 GiB. Contents go to the store chosen with `-blob-store` (memory, `fs`, `fs:<dir>` or `s3://bucket/prefix`; see the root README). Requests are not authenticated: object names are random, and the clients encrypt the contents.
+
+## State
+
+With `-state-dir`, `chat.json` (conversations, messages, read pointers, inbox versions, the team registry), `attachments.json` and `gregor.json` are written every 30 seconds and on SIGTERM or SIGINT, and read at startup. Retention policies and minimum writer roles are kept in memory only and lost on restart.
+
+## Admin routes
+
+On the attachments port, loopback callers only (`internal/loopback`):
+
+| Route | Use |
+|---|---|
+| `POST /__emulator/explicit_team` `{team_id, name, uids}` | the api registers a team's members; `GET ?team_id=` reads them back |
+| `POST /__emulator/gregor_item` `{uid, category, body, key}` | the api creates a gregor item for a user and pushes it; a new item replaces the user's earlier ones of that category (with a key, only those with the same key) |
+| `GET /__emulator/broker_state?uid=` | the last 128 `chat.activity` deliveries addressed to a uid; the integration test checks pushes with it |
+
+## Limits
+
+- `getThreadRemote` returns the newest `Pagination.Num` messages and ignores the `Next`/`Previous` cursors. `getInboxRemote` ignores its query and returns every conversation the user can see.
+- Channel membership inside a team is not recorded: join, leave and remove-from-channel succeed and change nothing on the server.
+- Team roles are not checked: any member may set a conversation's retention or minimum writer role, the minimum writer role is not enforced on posts, and the server does not delete messages that retention has expired.
+- Team membership reaches chat through the api's best-effort HTTP push; if chat is down when a team changes, it keeps the old member list until the next membership change.
+- Phones get no push notifications (see the root README).

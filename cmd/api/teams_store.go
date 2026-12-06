@@ -44,6 +44,12 @@ type TeamKVEntry struct {
 	Ciphertext string
 	KeyGen     int
 	Revision   int
+	// The writer, returned with the entry: the daemon verifies the
+	// ciphertext's signature with this user's device key
+	// (kvstore/boxer.go fetchVerifyKey).
+	WriterUID         string `json:",omitempty"`
+	WriterEldestSeqno int    `json:",omitempty"`
+	WriterDeviceID    string `json:",omitempty"`
 }
 
 type kvKey struct {

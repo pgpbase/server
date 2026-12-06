@@ -1,45 +1,42 @@
 # spec
 
-Generated specifications for the Keybase server surface.
+An OpenAPI description of the REST endpoints the Keybase client calls, generated from the client's Go source by [tools/openapi-extract](../tools/openapi-extract/).
 
-| File | Source of truth | Format | Generator |
-|---|---|---|---|
-| `keybase-api.openapi.json` | Upstream Go source + observed responses | OpenAPI 3.1 (JSON) | `tools/openapi-extract/` |
-| `endpoint_index.json` | Same as above | JSON | `tools/openapi-extract/` |
-| `kbfs-block.avdl` | `protocol/avdl/keybase1/block.avdl` in upstream | AVDL | Copy from upstream |
-| `kbfs-metadata.avdl` | `protocol/avdl/keybase1/metadata.avdl` in upstream | AVDL | Copy from upstream |
-| `kbfs-protocol.md` | The two AVDL files above | Markdown | TBD (avdl2md tool) |
+| File | Contents |
+|---|---|
+| `keybase-api.openapi.json` | OpenAPI 3.1: one path per endpoint (`/<endpoint>.json`), each operation with its call sites (`x-call-sites`), session requirement and response schema |
+| `endpoint_index.json` | endpoint → call sites (file, line, HTTP method, session type, response type) |
 
-The OpenAPI file is checked into git so the spec is browseable without running tooling. It is regenerated, not hand-edited; manual edits should go into the extractor's annotations.
+Both are generated; don't edit them by hand. This is what the client calls, not what the api server serves: the server's own list is the `handlers` map in `cmd/api/handlers.go` (209 endpoints, including ones removed from the current client).
 
-## Status (v2 — per-endpoint schemas)
+## Regenerating
 
-Real per-endpoint response schemas. Numbers from the latest run against upstream `master @ 7c434a86`:
+From the repo root, with a client checkout at the commit in `go.mod`:
 
-- **118** unique endpoints, **141** call sites with file:line traceability
-- HTTP method resolved for **all 141** call sites (77 POST, 63 GET, 1 DELETE)
-- Response type name captured for **65** call sites (via `&resp` to a typed variable or `&Type{}` literal)
-- **2883** local struct + alias types indexed (from `go/{libkb,engine,stellar,chat,service,protocol/keybase1}`)
-- **99** schema components emitted (55 root response types + 44 transitively-referenced types)
-- **58** endpoints reference a type-specific schema; the remaining **60** still reference the generic envelope (no Decode sink; recorded responses from a server would fill these)
-- **20** external type references remain unresolved (mostly from third-party packages); they appear as `{type: object, additionalProperties: true, x-go-type: pkg.Name}` stubs with a `description` flagging them
+```sh
+go run ./tools/openapi-extract -client ../client -upstream 59b24b9c83
+```
 
-## Schema fidelity
+`-upstream` is only the label written into `info.version`. `-corpus <dir>` adds response shapes inferred from recorded responses (one JSON file per request) for endpoints whose response type the source doesn't name.
 
-Captured per response struct:
+## Current numbers
 
-- **Struct types** → object with `properties` populated from JSON tags
-- **Embedded fields** (e.g. `AppStatusEmbed`) → properties merged into parent
-- **Type aliases** (e.g. `type UID string`, `type HashMeta []byte`, `type Seqno int64`) → emitted with the underlying primitive type and `x-go-type` annotation
-- **`[]byte` fields** → `string` with `format: byte` (base64)
-- **Maps** → `object` with `additionalProperties` typed
-- **JSON tag `omitempty`** → field excluded from `required`; `-` → field skipped entirely
-- **`x-go-type`** annotation on every schema preserves Go-side identity for codegen tools
+From the run against client `59b24b9c83` without `-corpus`:
 
-## Known gaps
+- 80 endpoints from 98 call sites: 55 POST, 42 GET, 1 DELETE.
+- 86 operations (an endpoint called with two methods has two).
+- 30 call sites name a response type. 28 endpoints have a type-specific response schema; the other 52 use `GenericResponse` (the status envelope with any other fields).
+- 2785 struct and alias types indexed from `go/{libkb,engine,stellar,chat,service,protocol/keybase1}`; 64 response schema components resolved from 27 root types, plus `GenericResponse`. 2 root types (`apiRes`, `getBlockResult`) are not found in the scanned packages and are stubs, and 3 references to external types are left unresolved.
 
-1. **60 endpoints still envelope-stubbed.** These have no Decode sink — the upstream code reads response fields ad-hoc via `res.Body.AtKey(...)`. Recorded responses (`-corpus`) are the right fill for these.
-2. **Request parameters not yet emitted.** `APIArg.Args` HTTPArgs keys would map cleanly to OpenAPI `parameters: [...]`. Adding this is straightforward AST work.
-3. **Dynamic endpoints missed.** Endpoints whose name is built via `fmt.Sprintf` (a handful in `team/` and `kbfs/git/`) aren't captured statically.
-4. **Test files skipped.** `*_test.go` is excluded from scanning. Some test-only endpoints (`test/*`) exist upstream but aren't in the spec.
-5. **20 external types stubbed.** Mostly third-party (`time.Time`, etc.) — easy to extend the indexer to handle these explicitly.
+## Schema mapping
+
+- Struct fields become `properties`, named by their JSON tags; embedded structs are merged into the parent.
+- Fields without `omitempty` are `required`; `json:"-"` fields are skipped.
+- Type aliases (`type UID string`) become the underlying type; `[]byte` becomes `string` with `format: byte`; maps become `additionalProperties`.
+- Every schema carries `x-go-type` with its Go type name.
+
+## Gaps
+
+- Only `libkb.APIArg{Endpoint: "..."}` literals with a constant endpoint in `go/{libkb,engine,stellar,chat,service}` are found. Endpoints built with `NewAPIArg(...)` or helper functions, built with `fmt.Sprintf`, or called from other packages (for example `team/get` in `go/teams`) are missing.
+- Request parameters are not emitted.
+- `*_test.go` files are skipped.

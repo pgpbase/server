@@ -2,7 +2,7 @@
 
 A Go AST walker that reads the upstream Keybase client repo and emits an OpenAPI 3.1 spec for `api.keybase.io`.
 
-## How it works (planned)
+## How it works
 
 1. Parse every `.go` file under `go/{libkb,engine,stellar,chat,service}/`.
 2. Find composite literals of type `libkb.APIArg{...}` with an `Endpoint:` field set to a string constant.
@@ -16,28 +16,27 @@ A Go AST walker that reads the upstream Keybase client repo and emits an OpenAPI
 7. Optionally (`-corpus <dir>`), infer schemas for endpoints the AST can't resolve from a directory of recorded responses (one JSON file per request, from your own server).
 8. Group operations by endpoint prefix (`user/*`, `team/*`, `sig/*`, `kbfs/*`, `stellar/*`, …) for tagging.
 9. Emit:
-   - `../../spec/keybase-api.openapi.yaml` — the spec
+   - `../../spec/keybase-api.openapi.json` — the spec
    - `../../spec/endpoint_index.json` — `{endpoint: {file: "go/libkb/foo.go", line: 123, response_type: "loginReply"}}` traceability map
 
 ## Usage
 
 ```sh
+make spec        # runs the extractor against $(UPSTREAM_ROOT) at the pinned commit
+```
+
+or directly:
+
+```sh
 go run ./tools/openapi-extract \
     -client ../client \
+    -upstream 59b24b9c83 \
     -out-spec ./spec/keybase-api.openapi.json \
     -out-index ./spec/endpoint_index.json
 ```
 
-## Status (v2)
+`-upstream` only labels the output (`info.version`); check out that commit in the client first. Add `-corpus <dir>` to infer shapes for endpoints the AST can't resolve from recorded responses (one JSON file per request, from your own server).
 
-Working end-to-end with real per-endpoint schemas. Against upstream `master @ 7c434a86`:
+## Status
 
-- 118 unique endpoints, 141 call sites
-- HTTP method resolved for all 141 (77 POST, 63 GET, 1 DELETE)
-- 2883 local struct + alias types indexed (across `go/{libkb,engine,stellar,chat,service,protocol/keybase1}`)
-- 99 schema components emitted from static analysis; 66 endpoints reference a type-specific schema, 47 still use the generic envelope, **21 use shapes inferred from observed responses**.
-- 8 brand-new endpoint paths added from corpus that the static AST did not find (`device/update`, the `*_ek*` ephemeral-key endpoints, etc.). Marked with `x-corpus-only: true` in the spec.
-- Each corpus-derived schema is `Corpus_<endpoint_underscores>` in `components.schemas`, with `x-corpus-samples` showing how many capture instances backed the shape inference.
-- 20 external type references stubbed with `x-go-type` markers
-
-See `../../spec/README.md` for the detailed breakdown.
+The current numbers (endpoints, call sites, schemas, gaps) are in [`../../spec/README.md`](../../spec/README.md), taken from the last run.

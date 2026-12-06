@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"sort"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -38,22 +39,37 @@ func handleTeamExists(w http.ResponseWriter, r *http.Request, _ *UserStore, _ *S
 	})
 }
 
-// handleTeamStorage serves both GET and POST on `team/storage`.
+// handleTeamStorage serves GET, POST and DELETE on `team/storage`
+// (service/kvstore.go).
 //
-//	GET  /_/api/1.0/team/storage.json?team_id=...&namespace=...&entry_key=...
-//	POST /_/api/1.0/team/storage.json  (form body with the same fields plus
-//	     ciphertext, revision, ciphertext_version, team_key_gen)
+//	GET    ?team_id=&namespace=&entry_key=
+//	POST   the same plus ciphertext, revision, ciphertext_version, team_key_gen
+//	DELETE the same plus revision (stores an empty ciphertext at that revision)
+//
+// Only the team's explicit members may read; writers and above may write
+// or delete, as for team folders.
 func handleTeamStorage(w http.ResponseWriter, r *http.Request, users *UserStore, sessions *Sessions, teams *TeamStore) {
-	if _, ok := identifyCaller(r, users, sessions); !ok {
+	caller, deviceID, ok := identifyCallerDevice(r, users, sessions)
+	if !ok {
 		writeEnvelope(w, http.StatusOK,
 			statusErr(SCBadSession, "BAD_SESSION", "team: caller not identifiable"), nil)
 		return
 	}
+	parseFormAnyMethod(r)
+	teamID := r.FormValue("team_id")
+	namespace := r.FormValue("namespace")
+	entryKey := r.FormValue("entry_key")
+	minRole := 1 // reader
+	if r.Method != http.MethodGet {
+		minRole = 2 // writer
+	}
+	if !teamStorageAllowed(teamID, caller.UID, minRole) {
+		writeEnvelope(w, http.StatusOK, AppStatus{Code: 2623, Name: "TEAM_READ_ERROR",
+			Desc: "You are not a member of this team"}, nil)
+		return
+	}
 	switch r.Method {
 	case http.MethodGet:
-		teamID := r.URL.Query().Get("team_id")
-		namespace := r.URL.Query().Get("namespace")
-		entryKey := r.URL.Query().Get("entry_key")
 		entry, ok := teams.GetKV(teamID, namespace, entryKey)
 		if !ok {
 			// For a missing entry the daemon's serverFetch expects
@@ -83,43 +99,49 @@ func handleTeamStorage(w http.ResponseWriter, r *http.Request, users *UserStore,
 			})
 			return
 		}
+		var ciphertext interface{} = entry.Ciphertext
+		if entry.Ciphertext == "" {
+			ciphertext = nil // deleted
+		}
 		writeEnvelope(w, http.StatusOK, statusOK(), map[string]interface{}{
 			"team_id":        entry.TeamID,
 			"namespace":      entry.Namespace,
 			"entry_key":      entry.EntryKey,
 			"team_key_gen":   entry.KeyGen,
 			"revision":       entry.Revision,
-			"ciphertext":     entry.Ciphertext,
+			"ciphertext":     ciphertext,
 			"format_version": 1,
-			"uid":            "2bd806c97f0e00af1a1fc3328fa76319",
-			"eldest_seqno":   1,
-			"device_id":      "0000000000000000000000000000ee18",
+			"uid":            entry.WriterUID,
+			"eldest_seqno":   entry.WriterEldestSeqno,
+			"device_id":      entry.WriterDeviceID,
 		})
-	case http.MethodPost:
-		_ = r.ParseForm()
-		teamID := r.FormValue("team_id")
-		namespace := r.FormValue("namespace")
-		entryKey := r.FormValue("entry_key")
-		ciphertext := r.FormValue("ciphertext")
+	case http.MethodPost, http.MethodDelete:
 		keyGen, _ := strconv.Atoi(r.FormValue("team_key_gen"))
 		revision, _ := strconv.Atoi(r.FormValue("revision"))
 		entry := &TeamKVEntry{
-			TeamID:     teamID,
-			Namespace:  namespace,
-			EntryKey:   entryKey,
-			Ciphertext: ciphertext,
-			KeyGen:     keyGen,
-			Revision:   revision,
+			TeamID:            teamID,
+			Namespace:         namespace,
+			EntryKey:          entryKey,
+			KeyGen:            keyGen,
+			Revision:          revision,
+			WriterUID:         caller.UID,
+			WriterEldestSeqno: caller.eldestSeqno(),
+			WriterDeviceID:    deviceID,
+		}
+		if r.Method == http.MethodPost {
+			entry.Ciphertext = r.FormValue("ciphertext")
+		} else if prev, ok := teams.GetKV(teamID, namespace, entryKey); ok {
+			// DELETE sends no team_key_gen; the daemon's cache refuses
+			// an entry whose key generation went down, so the
+			// tombstone keeps the last one.
+			entry.KeyGen = prev.KeyGen
 		}
 		stored, err := teams.PutKV(entry)
 		if err != nil {
 			// Upstream kvstore/errors.go::NewKVRevisionError emits status
 			// {code=2760, name="KVTeamStorageWrongRevision"} for the
-			// out-of-date-revision branch. SCGeneric (218) + "REVISION_CONFLICT"
-			// (an ad-hoc name we coined) gave the daemon no way to detect
-			// this specific failure mode — service/kvstore_test.go gates on
-			// libkb.SCTeamStorageWrongRevision so callers wiring kvstore_api
-			// can branch on it for retry-with-revision logic.
+			// out-of-date-revision branch, which service/kvstore.go
+			// detects for its retry-with-revision logic.
 			writeEnvelope(w, http.StatusOK,
 				statusErr(SCTeamStorageWrongRevision, "KVTeamStorageWrongRevision", err.Error()),
 				map[string]interface{}{"revision": stored})
@@ -134,15 +156,45 @@ func handleTeamStorage(w http.ResponseWriter, r *http.Request, users *UserStore,
 	}
 }
 
-// handleTeamStorageList serves `team/storage/list?team_id=...&namespace=...`.
+// parseFormAnyMethod is r.ParseForm that also reads a form body on DELETE:
+// libkb sends DELETE arguments in the body (PrepareMethodWithBody), which
+// net/http's ParseForm ignores for that method.
+func parseFormAnyMethod(r *http.Request) {
+	if r.Method == http.MethodDelete && r.Body != nil {
+		r.Method = http.MethodPost
+		_ = r.ParseForm()
+		r.Method = http.MethodDelete
+		return
+	}
+	_ = r.ParseForm()
+}
+
+// teamStorageAllowed reports whether uid holds at least minRole (1 reader,
+// 2 writer) as an explicit member of teamID.
+func teamStorageAllowed(teamID, uid string, minRole int) bool {
+	sc := activeSigchain.Load()
+	if sc == nil || teamID == "" {
+		return false
+	}
+	return sc.TeamExplicitRoles(strings.ToLower(teamID))[strings.ToLower(uid)] >= minRole
+}
+
+// handleTeamStorageList serves `team/storage/list?team_id=...&namespace=...`
+// to the team's explicit members.
 func handleTeamStorageList(w http.ResponseWriter, r *http.Request, users *UserStore, sessions *Sessions, teams *TeamStore) {
-	if _, ok := identifyCaller(r, users, sessions); !ok {
+	caller, ok := identifyCallerUser(r, users, sessions)
+	if !ok {
 		writeEnvelope(w, http.StatusOK,
 			statusErr(SCBadSession, "BAD_SESSION", "team: caller not identifiable"), nil)
 		return
 	}
 	teamID := r.URL.Query().Get("team_id")
 	namespace := r.URL.Query().Get("namespace")
+	if !teamStorageAllowed(teamID, caller.UID, 1) {
+		writeEnvelope(w, http.StatusOK, AppStatus{Code: 2623, Name: "TEAM_READ_ERROR",
+			Desc: "You are not a member of this team"}, nil)
+		return
+	}
 	entries := teams.ListKV(teamID, namespace)
 	out := make([]map[string]interface{}, 0, len(entries))
 	for _, e := range entries {

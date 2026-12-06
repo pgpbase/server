@@ -2268,6 +2268,25 @@ func identifyCallerUser(r *http.Request, users *UserStore, sessions *Sessions) (
 	return user, true
 }
 
+// identifyCallerDevice is identifyCallerUser that also returns the device
+// a NIST caller signed with (hex device ID). Session-token callers (the
+// website) have no device: "".
+func identifyCallerDevice(r *http.Request, users *UserStore, sessions *Sessions) (*User, string, bool) {
+	u, ok := identifyCallerUser(r, users, sessions)
+	if !ok {
+		return nil, "", false
+	}
+	tok := r.Header.Get("X-Keybase-Session")
+	if _, isSession := sessions.ByToken(tok); isSession {
+		return u, "", true
+	}
+	_, deviceID, err := nist.VerifyDevice(tok, func(string) []string { return userSigningKIDs(u) }, time.Now())
+	if err != nil {
+		return u, "", true
+	}
+	return u, deviceID, true
+}
+
 func splitCSV(s string) []string {
 	if s == "" {
 		return nil

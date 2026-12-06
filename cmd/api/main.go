@@ -1,11 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright 2026 dw5 and the pgpbase contributors
 
-// Package main is the entrypoint for the minimal api.keybase.io REST emulator.
-//
-// Implements the auth subset (login, getsalt, new_session, me, user/lookup,
-// sig/multi, merkle/path, key/multi) — enough to bring an unmodified Keybase
-// daemon past startup so it can talk to the KBFS emulator from Phase 2.
+// Package main is the entrypoint for the api server: the REST API the
+// Keybase clients call on api.keybase.io (accounts, sigchains, merkle tree,
+// teams, device pairing and the rest; see README.md and handlers.go).
 //
 // Endpoint URL format mirrors the upstream client (go/libkb/constants.go):
 //

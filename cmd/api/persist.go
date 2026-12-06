@@ -22,9 +22,9 @@ type snapshotter interface {
 // Kept duplicated rather than promoted to a shared internal package so each
 // emulator stays independently buildable.
 //
-// For api server, the only worth-persisting store is TeamStore (KV entries).
-// UserStore is re-seeded on every boot, Sessions are transient by design, and
-// KexStore mailboxes are short-lived.
+// Each store passed in sources is snapshotted to <stateDir>/<name>.json
+// every interval and on shutdown (main.go lists them). Sessions and kex
+// mailboxes are not persisted.
 func startPersistence(stateDir string, interval time.Duration, sources map[string]snapshotter) {
 	if stateDir == "" {
 		return

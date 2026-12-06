@@ -4775,14 +4775,10 @@ func scenarioLoginChatPush(ctx context.Context, h *harness) error {
 	log.Printf("scenario: keybase kvstore api list returned (output=%d bytes)", len(out))
 
 	// Step 230: alice runs `keybase kvstore api get` for a
-	// non-existent entry. With the team_handlers.go fix in
-	// this commit, the daemon now sees revision=0 + empty
+	// non-existent entry: the server answers revision=0 with an empty
 	// ciphertext rather than SCNotFound, so the CLI returns
-	// `entryValue:null,revision:0` cleanly. Distinct from a
-	// real put/get round trip — that path walls on
-	// "Could not load application keys" because our team/get
-	// doesn't serve the KVStore application keyset yet
-	// (TeamApplication_KVSTORE). Documented for follow-up.
+	// `entryValue:null,revision:0`. Step 230a below does the real
+	// put/get/delete round trip.
 	kvGetMissingCtx, cancelKvGetMissing := context.WithTimeout(ctx, 15*time.Second)
 	defer cancelKvGetMissing()
 	kvGetMissingArg := fmt.Sprintf(`{"method":"get","params":{"options":{"team":"%s","namespace":"workflow","entryKey":"never-set"}}}`, teamName)
@@ -4795,6 +4791,30 @@ func scenarioLoginChatPush(ctx context.Context, h *harness) error {
 		return fmt.Errorf("kvstore api get (missing): missing revision:0 marker (got %q)", out)
 	}
 	log.Printf("scenario: keybase kvstore api get (missing entry) returned empty-entry envelope (output=%d bytes)", len(out))
+
+	// Step 230a: alice puts, reads back and deletes a team KV entry
+	// through her daemon. The daemon encrypts with the team's KVSTORE
+	// application key (reader key masks for app 7) and, on get, verifies
+	// the entry's signature with the writer's device key, so the server
+	// must return the real writer uid and device (team_handlers.go).
+	kvValue := fmt.Sprintf("kv-%d", time.Now().UnixNano())
+	for _, step := range []struct{ label, arg, want string }{
+		{"put", fmt.Sprintf(`{"method":"put","params":{"options":{"team":"%s","namespace":"workflow","entryKey":"k1","entryValue":"%s"}}}`, teamName, kvValue), `"revision":1`},
+		{"get", fmt.Sprintf(`{"method":"get","params":{"options":{"team":"%s","namespace":"workflow","entryKey":"k1"}}}`, teamName), kvValue},
+		{"del", fmt.Sprintf(`{"method":"del","params":{"options":{"team":"%s","namespace":"workflow","entryKey":"k1"}}}`, teamName), `"revision":2`},
+		{"get after del", fmt.Sprintf(`{"method":"get","params":{"options":{"team":"%s","namespace":"workflow","entryKey":"k1"}}}`, teamName), `"revision":2`},
+	} {
+		kvCtx, cancelKv := context.WithTimeout(ctx, 30*time.Second)
+		out, errOut, err = runCLI(kvCtx, h.f.keybaseBin, h.aliceHome, nil, "kvstore", "api", "-m", step.arg)
+		cancelKv()
+		if err != nil || !strings.Contains(out, step.want) || strings.Contains(out, `"error"`) {
+			return fmt.Errorf("kvstore api %s: want %q in output: %v (stdout=%q stderr=%q)", step.label, step.want, err, out, errOut)
+		}
+		if step.label == "get after del" && strings.Contains(out, kvValue) {
+			return fmt.Errorf("kvstore api get after del still returns the value: %q", out)
+		}
+	}
+	log.Printf("scenario: keybase kvstore api put → get → del round trip through alice's daemon")
 
 	// Step 231: bob runs `keybase kvstore api list -m team
 	// = <team>`. Cross-daemon for Step 229.
