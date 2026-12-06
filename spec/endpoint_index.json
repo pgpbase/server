@@ -1,0 +1,1502 @@
+[
+  {
+    "endpoint": "account/contact_settings",
+    "call_sites": [
+      {
+        "file": "go/libkb/contact_settings.go",
+        "line": 14,
+        "method": "GET",
+        "session_type": "REQUIRED",
+        "response_type": "GetContactSettingsResponse"
+      },
+      {
+        "file": "go/libkb/contact_settings.go",
+        "line": 31,
+        "method": "POST",
+        "session_type": "REQUIRED"
+      }
+    ]
+  },
+  {
+    "endpoint": "account/email_update_signed",
+    "call_sites": [
+      {
+        "file": "go/engine/email_change.go",
+        "line": 87,
+        "method": "POST",
+        "session_type": "REQUIRED"
+      }
+    ]
+  },
+  {
+    "endpoint": "account/location_suggest",
+    "call_sites": [
+      {
+        "file": "go/service/account.go",
+        "line": 281,
+        "method": "GET",
+        "session_type": "NONE"
+      }
+    ]
+  },
+  {
+    "endpoint": "account/lockdown",
+    "call_sites": [
+      {
+        "file": "go/service/account.go",
+        "line": 121,
+        "method": "GET",
+        "session_type": "REQUIRED",
+        "response_type": "GetLockdownResponse"
+      },
+      {
+        "file": "go/service/account.go",
+        "line": 160,
+        "method": "POST",
+        "session_type": "REQUIRED"
+      }
+    ]
+  },
+  {
+    "endpoint": "account/recover_username",
+    "call_sites": [
+      {
+        "file": "go/service/account.go",
+        "line": 186,
+        "method": "POST",
+        "session_type": "NONE"
+      },
+      {
+        "file": "go/service/account.go",
+        "line": 203,
+        "method": "POST",
+        "session_type": "NONE"
+      }
+    ]
+  },
+  {
+    "endpoint": "autoreset/cancel",
+    "call_sites": [
+      {
+        "file": "go/libkb/reset_delete.go",
+        "line": 9,
+        "method": "POST",
+        "session_type": "REQUIRED"
+      }
+    ]
+  },
+  {
+    "endpoint": "autoreset/enter",
+    "call_sites": [
+      {
+        "file": "go/engine/account_reset.go",
+        "line": 148,
+        "method": "POST",
+        "session_type": "OPTIONAL"
+      }
+    ]
+  },
+  {
+    "endpoint": "autoreset/status",
+    "call_sites": [
+      {
+        "file": "go/engine/account_reset.go",
+        "line": 225,
+        "method": "GET",
+        "session_type": "REQUIRED"
+      }
+    ]
+  },
+  {
+    "endpoint": "autoreset/timetravel",
+    "call_sites": [
+      {
+        "file": "go/service/account.go",
+        "line": 267,
+        "method": "POST",
+        "session_type": "NONE"
+      }
+    ]
+  },
+  {
+    "endpoint": "device/check_name",
+    "call_sites": [
+      {
+        "file": "go/service/device.go",
+        "line": 139,
+        "method": "GET",
+        "session_type": "NONE"
+      }
+    ]
+  },
+  {
+    "endpoint": "device/clone_detection_token",
+    "call_sites": [
+      {
+        "file": "go/libkb/device_clone_state.go",
+        "line": 57,
+        "method": "POST",
+        "session_type": "REQUIRED",
+        "response_type": "cloneDetectionResponse"
+      }
+    ]
+  },
+  {
+    "endpoint": "device/error",
+    "call_sites": [
+      {
+        "file": "go/libkb/secret_store.go",
+        "line": 477,
+        "method": "POST",
+        "session_type": "NONE",
+        "response_type": "AppStatusEmbed"
+      }
+    ]
+  },
+  {
+    "endpoint": "device/for_users",
+    "call_sites": [
+      {
+        "file": "go/libkb/all_provisioned_usernames.go",
+        "line": 48,
+        "method": "POST",
+        "session_type": "NONE",
+        "response_type": "deviceForUsersRet"
+      }
+    ]
+  },
+  {
+    "endpoint": "device/update_lks_client_half",
+    "call_sites": [
+      {
+        "file": "go/libkb/bug_3964_repairman.go",
+        "line": 128,
+        "method": "POST",
+        "session_type": "REQUIRED"
+      }
+    ]
+  },
+  {
+    "endpoint": "downgrade/cancel",
+    "call_sites": [
+      {
+        "file": "go/libkb/downgrade_leases.go",
+        "line": 70,
+        "method": "POST",
+        "session_type": "REQUIRED"
+      }
+    ]
+  },
+  {
+    "endpoint": "downgrade/key",
+    "call_sites": [
+      {
+        "file": "go/libkb/downgrade_leases.go",
+        "line": 55,
+        "method": "POST",
+        "session_type": "REQUIRED",
+        "response_type": "leaseReply"
+      }
+    ]
+  },
+  {
+    "endpoint": "downgrade/sig",
+    "call_sites": [
+      {
+        "file": "go/libkb/downgrade_leases.go",
+        "line": 83,
+        "method": "POST",
+        "session_type": "REQUIRED",
+        "response_type": "leaseReply"
+      }
+    ]
+  },
+  {
+    "endpoint": "downgrade/team",
+    "call_sites": [
+      {
+        "file": "go/libkb/downgrade_leases.go",
+        "line": 99,
+        "method": "POST",
+        "session_type": "REQUIRED",
+        "response_type": "leaseReply"
+      }
+    ]
+  },
+  {
+    "endpoint": "follow",
+    "call_sites": [
+      {
+        "file": "go/engine/track_token.go",
+        "line": 270,
+        "method": "POST",
+        "session_type": "REQUIRED"
+      },
+      {
+        "file": "go/engine/untrack.go",
+        "line": 232,
+        "method": "POST",
+        "session_type": "REQUIRED"
+      }
+    ]
+  },
+  {
+    "endpoint": "getsalt",
+    "call_sites": [
+      {
+        "file": "go/libkb/login_session.go",
+        "line": 159,
+        "method": "GET",
+        "session_type": "NONE"
+      },
+      {
+        "file": "go/libkb/login_session.go",
+        "line": 203,
+        "method": "GET",
+        "session_type": "NONE"
+      }
+    ]
+  },
+  {
+    "endpoint": "image/set_preference",
+    "call_sites": [
+      {
+        "file": "go/engine/user_config.go",
+        "line": 72,
+        "method": "POST",
+        "session_type": "REQUIRED"
+      }
+    ]
+  },
+  {
+    "endpoint": "invitation/check",
+    "call_sites": [
+      {
+        "file": "go/libkb/post.go",
+        "line": 242,
+        "method": "GET",
+        "session_type": "NONE"
+      }
+    ]
+  },
+  {
+    "endpoint": "invitation_bypass_request",
+    "call_sites": [
+      {
+        "file": "go/libkb/post.go",
+        "line": 254,
+        "method": "GET",
+        "session_type": "NONE"
+      }
+    ]
+  },
+  {
+    "endpoint": "invitation_request",
+    "call_sites": [
+      {
+        "file": "go/libkb/post.go",
+        "line": 126,
+        "method": "POST",
+        "session_type": "NONE"
+      }
+    ]
+  },
+  {
+    "endpoint": "invite_friends/invite",
+    "call_sites": [
+      {
+        "file": "go/service/invite_friends.go",
+        "line": 94,
+        "method": "POST",
+        "session_type": "REQUIRED",
+        "response_type": "apiRes"
+      }
+    ]
+  },
+  {
+    "endpoint": "kbfs/favorite/add",
+    "call_sites": [
+      {
+        "file": "go/engine/favorite_add.go",
+        "line": 64,
+        "method": "POST",
+        "session_type": "REQUIRED"
+      },
+      {
+        "file": "go/engine/favorite_ignore.go",
+        "line": 54,
+        "method": "POST",
+        "session_type": "REQUIRED"
+      }
+    ]
+  },
+  {
+    "endpoint": "kbfs/problem_sets",
+    "call_sites": [
+      {
+        "file": "go/service/rekey_master.go",
+        "line": 163,
+        "method": "POST",
+        "session_type": "REQUIRED",
+        "response_type": "rekeyQueryResult"
+      }
+    ]
+  },
+  {
+    "endpoint": "kbfs/pseudonym/get",
+    "call_sites": [
+      {
+        "file": "go/libkb/pseudonym.go",
+        "line": 173,
+        "method": "POST",
+        "session_type": "REQUIRED",
+        "response_type": "getTlfPseudonymsRes"
+      }
+    ]
+  },
+  {
+    "endpoint": "kbfs/pseudonym/put",
+    "call_sites": [
+      {
+        "file": "go/libkb/pseudonym.go",
+        "line": 146,
+        "method": "POST",
+        "session_type": "REQUIRED"
+      }
+    ]
+  },
+  {
+    "endpoint": "kbfs/unkeyed_tlfs_from_pair",
+    "call_sites": [
+      {
+        "file": "go/service/rekey_master.go",
+        "line": 612,
+        "method": "GET",
+        "session_type": "REQUIRED",
+        "response_type": "unkeyedTLFsQueryResult"
+      }
+    ]
+  },
+  {
+    "endpoint": "kex2/receive",
+    "call_sites": [
+      {
+        "file": "go/libkb/kex2_router.go",
+        "line": 82,
+        "method": "GET",
+        "session_type": "NONE",
+        "response_type": "kexResp"
+      }
+    ]
+  },
+  {
+    "endpoint": "kex2/send",
+    "call_sites": [
+      {
+        "file": "go/libkb/kex2_router.go",
+        "line": 33,
+        "method": "POST",
+        "session_type": "NONE"
+      }
+    ]
+  },
+  {
+    "endpoint": "key/add",
+    "call_sites": [
+      {
+        "file": "go/engine/pgp_import_key.go",
+        "line": 423,
+        "method": "POST",
+        "session_type": "REQUIRED"
+      },
+      {
+        "file": "go/libkb/delegatekey.go",
+        "line": 267,
+        "method": "POST",
+        "session_type": "REQUIRED"
+      }
+    ]
+  },
+  {
+    "endpoint": "key/basics",
+    "call_sites": [
+      {
+        "file": "go/libkb/key_lookup.go",
+        "line": 68,
+        "method": "GET",
+        "session_type": "NONE",
+        "response_type": "keyBasicsReply"
+      }
+    ]
+  },
+  {
+    "endpoint": "key/fetch_private",
+    "call_sites": [
+      {
+        "file": "go/engine/hasserverkeys.go",
+        "line": 48,
+        "method": "GET",
+        "session_type": "REQUIRED"
+      }
+    ]
+  },
+  {
+    "endpoint": "key/multi",
+    "call_sites": [
+      {
+        "file": "go/engine/kex2_provisionee.go",
+        "line": 515,
+        "method": "POST",
+        "session_type": "REQUIRED"
+      },
+      {
+        "file": "go/engine/puk_roll.go",
+        "line": 178,
+        "method": "POST",
+        "session_type": "REQUIRED"
+      },
+      {
+        "file": "go/engine/revoke.go",
+        "line": 305,
+        "method": "POST",
+        "session_type": "REQUIRED"
+      },
+      {
+        "file": "go/stellar/remote/remote.go",
+        "line": 129,
+        "method": "POST",
+        "session_type": "REQUIRED"
+      }
+    ]
+  },
+  {
+    "endpoint": "key/owner/device",
+    "call_sites": [
+      {
+        "file": "go/libkb/device_with_keys.go",
+        "line": 127,
+        "method": "GET",
+        "session_type": "NONE",
+        "response_type": "ownerDeviceReply"
+      }
+    ]
+  },
+  {
+    "endpoint": "key/revoke",
+    "call_sites": [
+      {
+        "file": "go/libkb/post.go",
+        "line": 138,
+        "method": "POST",
+        "session_type": "REQUIRED"
+      }
+    ]
+  },
+  {
+    "endpoint": "key/special",
+    "call_sites": [
+      {
+        "file": "go/libkb/special_keys.go",
+        "line": 91,
+        "method": "GET",
+        "session_type": "NONE"
+      }
+    ]
+  },
+  {
+    "endpoint": "login",
+    "call_sites": [
+      {
+        "file": "go/libkb/passphrase_login.go",
+        "line": 142,
+        "method": "POST",
+        "session_type": "NONE",
+        "response_type": "loginReply"
+      }
+    ]
+  },
+  {
+    "endpoint": "merkle/first_root_with_hidden",
+    "call_sites": [
+      {
+        "file": "go/libkb/merkle_client.go",
+        "line": 1198,
+        "method": "GET",
+        "session_type": "NONE",
+        "response_type": "firstHiddenSeqnoRaw"
+      }
+    ]
+  },
+  {
+    "endpoint": "merkle/first_root_with_skips",
+    "call_sites": [
+      {
+        "file": "go/libkb/merkle_client.go",
+        "line": 1145,
+        "method": "GET",
+        "session_type": "NONE",
+        "response_type": "firstSkipRaw"
+      }
+    ]
+  },
+  {
+    "endpoint": "merkle/path",
+    "call_sites": [
+      {
+        "file": "go/libkb/merkle_client.go",
+        "line": 866,
+        "method": "GET",
+        "session_type": "OPTIONAL"
+      }
+    ]
+  },
+  {
+    "endpoint": "merkle/root",
+    "call_sites": [
+      {
+        "file": "go/libkb/merkle_client.go",
+        "line": 746,
+        "method": "GET",
+        "session_type": "NONE"
+      }
+    ]
+  },
+  {
+    "endpoint": "new_session",
+    "call_sites": [
+      {
+        "file": "go/libkb/session.go",
+        "line": 132,
+        "method": "POST",
+        "session_type": "REQUIRED"
+      }
+    ]
+  },
+  {
+    "endpoint": "passphrase/recover",
+    "call_sites": [
+      {
+        "file": "go/engine/common.go",
+        "line": 112,
+        "method": "GET",
+        "session_type": "REQUIRED"
+      }
+    ]
+  },
+  {
+    "endpoint": "passphrase/replace",
+    "call_sites": [
+      {
+        "file": "go/engine/passphrase_change.go",
+        "line": 285,
+        "method": "POST",
+        "session_type": "REQUIRED"
+      }
+    ]
+  },
+  {
+    "endpoint": "passphrase/sign",
+    "call_sites": [
+      {
+        "file": "go/engine/passphrase_change.go",
+        "line": 186,
+        "method": "POST",
+        "session_type": "REQUIRED"
+      }
+    ]
+  },
+  {
+    "endpoint": "profile-edit",
+    "call_sites": [
+      {
+        "file": "go/engine/profile_edit.go",
+        "line": 25,
+        "method": "POST",
+        "session_type": "REQUIRED"
+      }
+    ]
+  },
+  {
+    "endpoint": "report/conversation",
+    "call_sites": [
+      {
+        "file": "go/service/user_report.go",
+        "line": 70,
+        "method": "POST",
+        "session_type": "REQUIRED"
+      }
+    ]
+  },
+  {
+    "endpoint": "rooter",
+    "call_sites": [
+      {
+        "file": "go/engine/prove.go",
+        "line": 275,
+        "method": "POST",
+        "session_type": "REQUIRED"
+      }
+    ]
+  },
+  {
+    "endpoint": "selfcheck",
+    "call_sites": [
+      {
+        "file": "go/libkb/logout.go",
+        "line": 139,
+        "method": "POST",
+        "session_type": "REQUIRED"
+      }
+    ]
+  },
+  {
+    "endpoint": "send-reset-pw",
+    "call_sites": [
+      {
+        "file": "go/engine/passphrase_recover.go",
+        "line": 195,
+        "method": "POST",
+        "session_type": "NONE"
+      },
+      {
+        "file": "go/service/login.go",
+        "line": 60,
+        "method": "POST",
+        "session_type": "NONE"
+      }
+    ]
+  },
+  {
+    "endpoint": "send_invitation",
+    "call_sites": [
+      {
+        "file": "go/libkb/invite.go",
+        "line": 55,
+        "method": "POST",
+        "session_type": "REQUIRED"
+      }
+    ]
+  },
+  {
+    "endpoint": "sig/get",
+    "call_sites": [
+      {
+        "file": "go/libkb/sig_chain.go",
+        "line": 255,
+        "method": "GET",
+        "session_type": "OPTIONAL"
+      }
+    ]
+  },
+  {
+    "endpoint": "sig/get_high",
+    "call_sites": [
+      {
+        "file": "go/libkb/upak_lite.go",
+        "line": 110,
+        "method": "GET",
+        "session_type": "OPTIONAL"
+      }
+    ]
+  },
+  {
+    "endpoint": "sig/hints",
+    "call_sites": [
+      {
+        "file": "go/libkb/sig_hints.go",
+        "line": 162,
+        "method": "GET",
+        "session_type": "NONE"
+      }
+    ]
+  },
+  {
+    "endpoint": "sig/multi",
+    "call_sites": [
+      {
+        "file": "go/engine/wot_react.go",
+        "line": 132,
+        "method": "POST",
+        "session_type": "REQUIRED"
+      },
+      {
+        "file": "go/engine/wot_vouch.go",
+        "line": 205,
+        "method": "POST",
+        "session_type": "REQUIRED"
+      }
+    ]
+  },
+  {
+    "endpoint": "sig/post",
+    "call_sites": [
+      {
+        "file": "go/engine/cryptocurrency.go",
+        "line": 161,
+        "method": "POST",
+        "session_type": "REQUIRED"
+      },
+      {
+        "file": "go/libkb/post.go",
+        "line": 55,
+        "method": "POST",
+        "session_type": "REQUIRED"
+      }
+    ]
+  },
+  {
+    "endpoint": "sig/post_auth",
+    "call_sites": [
+      {
+        "file": "go/libkb/post.go",
+        "line": 103,
+        "method": "POST",
+        "session_type": "NONE"
+      }
+    ]
+  },
+  {
+    "endpoint": "sig/posted",
+    "call_sites": [
+      {
+        "file": "go/libkb/post.go",
+        "line": 164,
+        "method": "POST",
+        "session_type": "REQUIRED"
+      }
+    ]
+  },
+  {
+    "endpoint": "sig/revoke",
+    "call_sites": [
+      {
+        "file": "go/engine/revoke_sigs.go",
+        "line": 104,
+        "method": "POST",
+        "session_type": "REQUIRED"
+      }
+    ]
+  },
+  {
+    "endpoint": "signup",
+    "call_sites": [
+      {
+        "file": "go/engine/signup_join.go",
+        "line": 78,
+        "method": "POST",
+        "session_type": "NONE"
+      }
+    ]
+  },
+  {
+    "endpoint": "stellar/accountcurrency",
+    "call_sites": [
+      {
+        "file": "go/stellar/remote/remote.go",
+        "line": 651,
+        "method": "GET",
+        "session_type": "REQUIRED",
+        "response_type": "accountCurrencyResult"
+      },
+      {
+        "file": "go/stellar/remote/remote.go",
+        "line": 677,
+        "method": "POST",
+        "session_type": "REQUIRED"
+      }
+    ]
+  },
+  {
+    "endpoint": "stellar/accountseqno",
+    "call_sites": [
+      {
+        "file": "go/stellar/remote/remote.go",
+        "line": 293,
+        "method": "GET",
+        "session_type": "REQUIRED",
+        "response_type": "seqnoResult"
+      }
+    ]
+  },
+  {
+    "endpoint": "stellar/acctbundle",
+    "call_sites": [
+      {
+        "file": "go/stellar/remote/remote.go",
+        "line": 169,
+        "method": "POST",
+        "session_type": "REQUIRED"
+      },
+      {
+        "file": "go/stellar/remote/remote.go",
+        "line": 186,
+        "method": "GET",
+        "session_type": "REQUIRED",
+        "response_type": "fetchAcctRes"
+      }
+    ]
+  },
+  {
+    "endpoint": "stellar/acquireautoclaimlock",
+    "call_sites": [
+      {
+        "file": "go/stellar/remote/remote.go",
+        "line": 466,
+        "method": "POST",
+        "session_type": "REQUIRED",
+        "response_type": "acquireAutoClaimLockResult"
+      }
+    ]
+  },
+  {
+    "endpoint": "stellar/airdrop/details",
+    "call_sites": [
+      {
+        "file": "go/stellar/remote/remote.go",
+        "line": 1018,
+        "method": "GET",
+        "session_type": "REQUIRED",
+        "response_type": "airdropDetails"
+      }
+    ]
+  },
+  {
+    "endpoint": "stellar/airdrop/register",
+    "call_sites": [
+      {
+        "file": "go/stellar/remote/remote.go",
+        "line": 1032,
+        "method": "POST",
+        "session_type": "REQUIRED"
+      }
+    ]
+  },
+  {
+    "endpoint": "stellar/airdrop/status_check",
+    "call_sites": [
+      {
+        "file": "go/stellar/remote/remote.go",
+        "line": 1072,
+        "method": "GET",
+        "session_type": "REQUIRED",
+        "response_type": "AirdropStatusAPI"
+      }
+    ]
+  },
+  {
+    "endpoint": "stellar/all_details_plus_payments",
+    "call_sites": [
+      {
+        "file": "go/stellar/remote/remote.go",
+        "line": 998,
+        "method": "GET",
+        "session_type": "REQUIRED",
+        "response_type": "allDetailsPlusPaymentsRes"
+      }
+    ]
+  },
+  {
+    "endpoint": "stellar/balances",
+    "call_sites": [
+      {
+        "file": "go/stellar/remote/remote.go",
+        "line": 326,
+        "method": "GET",
+        "session_type": "REQUIRED",
+        "response_type": "balancesResult"
+      }
+    ]
+  },
+  {
+    "endpoint": "stellar/cancelrequest",
+    "call_sites": [
+      {
+        "file": "go/stellar/remote/remote.go",
+        "line": 769,
+        "method": "POST",
+        "session_type": "REQUIRED",
+        "response_type": "libkb.AppStatusEmbed"
+      }
+    ]
+  },
+  {
+    "endpoint": "stellar/change_trustline",
+    "call_sites": [
+      {
+        "file": "go/stellar/remote/remote.go",
+        "line": 1085,
+        "method": "POST",
+        "session_type": "REQUIRED"
+      }
+    ]
+  },
+  {
+    "endpoint": "stellar/config",
+    "call_sites": [
+      {
+        "file": "go/stellar/remote/serverconfig.go",
+        "line": 25,
+        "method": "GET",
+        "session_type": "NONE",
+        "response_type": "configResult"
+      }
+    ]
+  },
+  {
+    "endpoint": "stellar/details",
+    "call_sites": [
+      {
+        "file": "go/stellar/remote/remote.go",
+        "line": 359,
+        "method": "GET",
+        "session_type": "REQUIRED",
+        "response_type": "detailsResult"
+      }
+    ]
+  },
+  {
+    "endpoint": "stellar/details_plus_payments",
+    "call_sites": [
+      {
+        "file": "go/stellar/remote/remote.go",
+        "line": 977,
+        "method": "GET",
+        "session_type": "REQUIRED",
+        "response_type": "detailsPlusPaymentsRes"
+      }
+    ]
+  },
+  {
+    "endpoint": "stellar/disclaimer",
+    "call_sites": [
+      {
+        "file": "go/stellar/remote/remote.go",
+        "line": 697,
+        "method": "GET",
+        "session_type": "REQUIRED",
+        "response_type": "disclaimerResult"
+      },
+      {
+        "file": "go/stellar/remote/remote.go",
+        "line": 713,
+        "method": "POST",
+        "session_type": "REQUIRED"
+      }
+    ]
+  },
+  {
+    "endpoint": "stellar/findpaymentpath",
+    "call_sites": [
+      {
+        "file": "go/stellar/remote/remote.go",
+        "line": 1104,
+        "method": "POST",
+        "session_type": "REQUIRED",
+        "response_type": "findPaymentPathResult"
+      }
+    ]
+  },
+  {
+    "endpoint": "stellar/fuzzy_asset_search",
+    "call_sites": [
+      {
+        "file": "go/stellar/remote/remote.go",
+        "line": 1150,
+        "method": "GET",
+        "session_type": "REQUIRED",
+        "response_type": "fuzzyAssetSearchResult"
+      }
+    ]
+  },
+  {
+    "endpoint": "stellar/inflation_destinations",
+    "call_sites": [
+      {
+        "file": "go/stellar/remote/remote.go",
+        "line": 940,
+        "method": "GET",
+        "session_type": "REQUIRED",
+        "response_type": "getInflationDestinationsRes"
+      }
+    ]
+  },
+  {
+    "endpoint": "stellar/list_popular_assets",
+    "call_sites": [
+      {
+        "file": "go/stellar/remote/remote.go",
+        "line": 1171,
+        "method": "GET",
+        "session_type": "REQUIRED",
+        "response_type": "popularAssetsResult"
+      }
+    ]
+  },
+  {
+    "endpoint": "stellar/lookup",
+    "call_sites": [
+      {
+        "file": "go/stellar/remote/remote.go",
+        "line": 872,
+        "method": "GET",
+        "session_type": "OPTIONAL",
+        "response_type": "lookupUnverifiedResult"
+      }
+    ]
+  },
+  {
+    "endpoint": "stellar/markasread",
+    "call_sites": [
+      {
+        "file": "go/stellar/remote/remote.go",
+        "line": 783,
+        "method": "POST",
+        "session_type": "REQUIRED",
+        "response_type": "libkb.AppStatusEmbed"
+      }
+    ]
+  },
+  {
+    "endpoint": "stellar/network_options",
+    "call_sites": [
+      {
+        "file": "go/stellar/remote/remote.go",
+        "line": 959,
+        "method": "GET",
+        "session_type": "REQUIRED",
+        "response_type": "networkOptionsRes"
+      }
+    ]
+  },
+  {
+    "endpoint": "stellar/nextautoclaim",
+    "call_sites": [
+      {
+        "file": "go/stellar/remote/remote.go",
+        "line": 497,
+        "method": "POST",
+        "session_type": "REQUIRED",
+        "response_type": "nextAutoClaimResult"
+      }
+    ]
+  },
+  {
+    "endpoint": "stellar/paymentdetail",
+    "call_sites": [
+      {
+        "file": "go/stellar/remote/remote.go",
+        "line": 573,
+        "method": "GET",
+        "session_type": "REQUIRED",
+        "response_type": "paymentDetailResult"
+      },
+      {
+        "file": "go/stellar/remote/remote.go",
+        "line": 591,
+        "method": "GET",
+        "session_type": "REQUIRED",
+        "response_type": "paymentDetailResult"
+      }
+    ]
+  },
+  {
+    "endpoint": "stellar/pendingpayments",
+    "call_sites": [
+      {
+        "file": "go/stellar/remote/remote.go",
+        "line": 549,
+        "method": "GET",
+        "session_type": "REQUIRED",
+        "response_type": "pendingPaymentsResult"
+      }
+    ]
+  },
+  {
+    "endpoint": "stellar/postanytransaction",
+    "call_sites": [
+      {
+        "file": "go/stellar/remote/remote.go",
+        "line": 1133,
+        "method": "POST",
+        "session_type": "REQUIRED"
+      }
+    ]
+  },
+  {
+    "endpoint": "stellar/recentpayments",
+    "call_sites": [
+      {
+        "file": "go/stellar/remote/remote.go",
+        "line": 516,
+        "method": "GET",
+        "session_type": "REQUIRED",
+        "response_type": "recentPaymentsResult"
+      }
+    ]
+  },
+  {
+    "endpoint": "stellar/releaseautoclaimlock",
+    "call_sites": [
+      {
+        "file": "go/stellar/remote/remote.go",
+        "line": 481,
+        "method": "POST",
+        "session_type": "REQUIRED",
+        "response_type": "libkb.AppStatusEmbed"
+      }
+    ]
+  },
+  {
+    "endpoint": "stellar/requestdetails",
+    "call_sites": [
+      {
+        "file": "go/stellar/remote/remote.go",
+        "line": 749,
+        "method": "GET",
+        "session_type": "REQUIRED",
+        "response_type": "requestDetailsResult"
+      }
+    ]
+  },
+  {
+    "endpoint": "stellar/setinflation",
+    "call_sites": [
+      {
+        "file": "go/stellar/remote/remote.go",
+        "line": 922,
+        "method": "POST",
+        "session_type": "REQUIRED"
+      }
+    ]
+  },
+  {
+    "endpoint": "stellar/submitmultipayment",
+    "call_sites": [
+      {
+        "file": "go/stellar/remote/remote.go",
+        "line": 426,
+        "method": "POST",
+        "session_type": "REQUIRED",
+        "response_type": "submitMultiResult"
+      }
+    ]
+  },
+  {
+    "endpoint": "stellar/submitpathpayment",
+    "call_sites": [
+      {
+        "file": "go/stellar/remote/remote.go",
+        "line": 1120,
+        "method": "POST",
+        "session_type": "REQUIRED",
+        "response_type": "submitResult"
+      }
+    ]
+  },
+  {
+    "endpoint": "stellar/submitpayment",
+    "call_sites": [
+      {
+        "file": "go/stellar/remote/remote.go",
+        "line": 389,
+        "method": "POST",
+        "session_type": "REQUIRED",
+        "response_type": "submitResult"
+      }
+    ]
+  },
+  {
+    "endpoint": "stellar/submitrelayclaim",
+    "call_sites": [
+      {
+        "file": "go/stellar/remote/remote.go",
+        "line": 447,
+        "method": "POST",
+        "session_type": "REQUIRED",
+        "response_type": "submitClaimResult"
+      }
+    ]
+  },
+  {
+    "endpoint": "stellar/submitrelaypayment",
+    "call_sites": [
+      {
+        "file": "go/stellar/remote/remote.go",
+        "line": 405,
+        "method": "POST",
+        "session_type": "REQUIRED",
+        "response_type": "submitResult"
+      }
+    ]
+  },
+  {
+    "endpoint": "stellar/submitrequest",
+    "call_sites": [
+      {
+        "file": "go/stellar/remote/remote.go",
+        "line": 729,
+        "method": "POST",
+        "session_type": "REQUIRED",
+        "response_type": "submitRequestResult"
+      }
+    ]
+  },
+  {
+    "endpoint": "stellar/ticker",
+    "call_sites": [
+      {
+        "file": "go/stellar/remote/remote.go",
+        "line": 617,
+        "method": "GET",
+        "session_type": "REQUIRED",
+        "response_type": "tickerResult"
+      }
+    ]
+  },
+  {
+    "endpoint": "team/blocks",
+    "call_sites": [
+      {
+        "file": "go/engine/team_blocks_get.go",
+        "line": 43,
+        "method": "GET",
+        "session_type": "REQUIRED",
+        "response_type": "getBlockResult"
+      }
+    ]
+  },
+  {
+    "endpoint": "team/key_pseudonym",
+    "call_sites": [
+      {
+        "file": "go/libkb/key_pseudonym.go",
+        "line": 189,
+        "method": "POST",
+        "session_type": "REQUIRED"
+      },
+      {
+        "file": "go/libkb/key_pseudonym.go",
+        "line": 212,
+        "method": "GET",
+        "session_type": "REQUIRED",
+        "response_type": "getKeyPseudonymsRes"
+      }
+    ]
+  },
+  {
+    "endpoint": "team/mentiondesc",
+    "call_sites": [
+      {
+        "file": "go/chat/teammentionloader.go",
+        "line": 154,
+        "method": "GET",
+        "session_type": "REQUIRED",
+        "response_type": "mentionAPIResp"
+      }
+    ]
+  },
+  {
+    "endpoint": "team/storage",
+    "call_sites": [
+      {
+        "file": "go/service/kvstore.go",
+        "line": 78,
+        "method": "GET",
+        "session_type": "REQUIRED",
+        "response_type": "getEntryAPIRes"
+      },
+      {
+        "file": "go/service/kvstore.go",
+        "line": 223,
+        "method": "POST",
+        "session_type": "REQUIRED",
+        "response_type": "putEntryAPIRes"
+      },
+      {
+        "file": "go/service/kvstore.go",
+        "line": 307,
+        "method": "DELETE",
+        "session_type": "REQUIRED"
+      }
+    ]
+  },
+  {
+    "endpoint": "team/storage/list",
+    "call_sites": [
+      {
+        "file": "go/service/kvstore.go",
+        "line": 372,
+        "method": "GET",
+        "session_type": "REQUIRED",
+        "response_type": "getListNamespacesAPIRes"
+      },
+      {
+        "file": "go/service/kvstore.go",
+        "line": 424,
+        "method": "GET",
+        "session_type": "REQUIRED",
+        "response_type": "getListEntriesAPIRes"
+      }
+    ]
+  },
+  {
+    "endpoint": "user/block",
+    "call_sites": [
+      {
+        "file": "go/service/user.go",
+        "line": 713,
+        "method": "POST",
+        "session_type": "REQUIRED"
+      }
+    ]
+  },
+  {
+    "endpoint": "user/bug_3964_repair",
+    "call_sites": [
+      {
+        "file": "go/libkb/bug_3964_repairman.go",
+        "line": 72,
+        "method": "POST",
+        "session_type": "REQUIRED"
+      }
+    ]
+  },
+  {
+    "endpoint": "user/card",
+    "call_sites": [
+      {
+        "file": "go/libkb/user_card.go",
+        "line": 50,
+        "method": "GET",
+        "session_type": "sessionType",
+        "response_type": "card"
+      }
+    ]
+  },
+  {
+    "endpoint": "user/features",
+    "call_sites": [
+      {
+        "file": "go/service/config.go",
+        "line": 582,
+        "method": "GET",
+        "session_type": "REQUIRED"
+      }
+    ]
+  },
+  {
+    "endpoint": "user/get_blocks",
+    "call_sites": [
+      {
+        "file": "go/engine/user_blocks_get.go",
+        "line": 66,
+        "method": "GET",
+        "session_type": "REQUIRED",
+        "response_type": "getBlockResult"
+      }
+    ]
+  },
+  {
+    "endpoint": "user/has_random_pw",
+    "call_sites": [
+      {
+        "file": "go/libkb/passphrase_login.go",
+        "line": 261,
+        "method": "GET",
+        "session_type": "REQUIRED"
+      },
+      {
+        "file": "go/libkb/passphrase_state.go",
+        "line": 98,
+        "method": "GET",
+        "session_type": "REQUIRED"
+      }
+    ]
+  },
+  {
+    "endpoint": "user/list_followers_for_display",
+    "call_sites": [
+      {
+        "file": "go/libkb/sync_trackers.go",
+        "line": 88,
+        "method": "GET",
+        "session_type": "NONE"
+      }
+    ]
+  },
+  {
+    "endpoint": "user/lookup",
+    "call_sites": [
+      {
+        "file": "go/libkb/loaduser.go",
+        "line": 571,
+        "method": "GET",
+        "session_type": "NONE"
+      },
+      {
+        "file": "go/libkb/resolve.go",
+        "line": 334,
+        "method": "GET",
+        "session_type": "NONE"
+      }
+    ]
+  },
+  {
+    "endpoint": "user/private",
+    "call_sites": [
+      {
+        "file": "go/libkb/loaduser.go",
+        "line": 512,
+        "method": "GET",
+        "session_type": "REQUIRED"
+      }
+    ]
+  },
+  {
+    "endpoint": "user/set_blocks",
+    "call_sites": [
+      {
+        "file": "go/engine/user_blocks_set.go",
+        "line": 74,
+        "method": "POST",
+        "session_type": "REQUIRED"
+      }
+    ]
+  },
+  {
+    "endpoint": "user/user_search",
+    "call_sites": [
+      {
+        "file": "go/service/usersearch.go",
+        "line": 62,
+        "method": "GET",
+        "session_type": "OPTIONAL",
+        "response_type": "rawSearchResults"
+      }
+    ]
+  },
+  {
+    "endpoint": "user/username_available",
+    "call_sites": [
+      {
+        "file": "go/service/signup.go",
+        "line": 36,
+        "method": "GET",
+        "session_type": "NONE",
+        "response_type": "usernameAvailableRes"
+      }
+    ]
+  },
+  {
+    "endpoint": "wot/get",
+    "call_sites": [
+      {
+        "file": "go/libkb/wot.go",
+        "line": 209,
+        "method": "GET",
+        "session_type": "REQUIRED",
+        "response_type": "apiWot"
+      }
+    ]
+  }
+]

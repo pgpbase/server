@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+// Copyright 2026 dw5 and the pgpbase contributors
+
+package main
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"sync"
+	"time"
+
+	"github.com/keybase/client/go/auth"
+	keybase1 "github.com/keybase/client/go/protocol/keybase1"
+	"github.com/keybase/go-framed-msgpack-rpc/rpc"
+
+	"github.com/pgpbase/server/internal/userkeys"
+)
+
+// authSession is the per-connection half of the KBFS server auth handshake
+// (block: getSessionChallenge/authenticateSession, md: getChallenge/
+// authenticate). The client (kbfscrypto.AuthToken.Sign) refuses any
+// challenge that is not 32 random bytes in hex (auth.IsValidChallenge), then
+// returns a NaCl-signed auth token over {challenge, server, uid, kid,
+// username, expiry}. We verify that token with the client's own
+// auth.VerifyToken: signature, token type, server name, our challenge and
+// the expiry window.
+//
+// That proves the peer holds the key named in the token, not that the key
+// belongs to the uid it claims. When an api URL is configured (-api-url),
+// the KID is also checked against the user's public keys from user/lookup,
+// which closes that gap.
+type authSession struct {
+	server   string // kbfsblock.ServerTokenServer / kbfsmd.ServerTokenServer
+	expireIn int
+	apiURL   string // optional; empty skips the uid<->kid binding check
+
+	mu        sync.Mutex
+	challenge string
+	uid       keybase1.UID
+}
+
+func newAuthSession(server string, expireIn int, apiURL string) *authSession {
+	return &authSession{server: server, expireIn: expireIn, apiURL: apiURL}
+}
+
+func (a *authSession) newChallenge() (keybase1.ChallengeInfo, error) {
+	c, err := auth.GenerateChallenge()
+	if err != nil {
+		return keybase1.ChallengeInfo{}, err
+	}
+	a.mu.Lock()
+	a.challenge = c
+	a.mu.Unlock()
+	return keybase1.ChallengeInfo{Now: time.Now().Unix(), Challenge: c}, nil
+}
+
+func (a *authSession) verify(signature string) error {
+	a.mu.Lock()
+	challenge := a.challenge
+	a.mu.Unlock()
+	if challenge == "" {
+		return fmt.Errorf("%s: authenticate before getting a challenge", a.server)
+	}
+	tok, err := auth.VerifyToken(signature, a.server, challenge, a.expireIn)
+	if err != nil {
+		return fmt.Errorf("%s: bad auth token: %w", a.server, err)
+	}
+	if a.apiURL != "" {
+		if err := checkKIDBelongsToUser(a.apiURL, tok.UID(), tok.KID()); err != nil {
+			return fmt.Errorf("%s: %w", a.server, err)
+		}
+	}
+	a.mu.Lock()
+	a.uid = tok.UID()
+	a.challenge = "" // single use
+	a.mu.Unlock()
+	log.Printf("%s: authenticated uid=%s kid=%s", a.server, tok.UID(), tok.KID())
+	return nil
+}
+
+// authenticatedUID is the uid verify accepted on this connection, or "".
+func (a *authSession) authenticatedUID() keybase1.UID {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.uid
+}
+
+// checkKIDBelongsToUser requires kid among uid's keys as the api lists them.
+func checkKIDBelongsToUser(apiURL string, uid keybase1.UID, kid keybase1.KID) error {
+	kids, err := userkeys.KIDs(apiURL, uid.String())
+	if err != nil {
+		return err
+	}
+	for _, k := range kids {
+		if keybase1.KIDFromString(k).Equal(kid) {
+			return nil
+		}
+	}
+	return fmt.Errorf("kid %s is not a key of uid %s", kid, uid)
+}
+
+// openMethods are callable before the session handshake completes.
+var openMethods = map[string]bool{
+	"getSessionChallenge": true, "authenticateSession": true, "blockPing": true,
+	"getChallenge": true, "authenticate": true, "ping": true, "ping2": true,
+}
+
+// requireAuth refuses every method of p except the handshake and pings until
+// a.verify has accepted a token on this connection. A nil session (unit-test
+// handlers) leaves p unchanged.
+func requireAuth(p rpc.Protocol, a *authSession) rpc.Protocol {
+	if a == nil {
+		return p
+	}
+	methods := make(map[string]rpc.ServeHandlerDescription, len(p.Methods))
+	for name, d := range p.Methods {
+		if !openMethods[name] {
+			inner := d.Handler
+			d.Handler = func(ctx context.Context, args any) (any, error) {
+				a.mu.Lock()
+				ok := a.uid != ""
+				a.mu.Unlock()
+				if !ok {
+					return nil, fmt.Errorf("%s: %s: not authenticated", a.server, name)
+				}
+				return inner(ctx, args)
+			}
+		}
+		methods[name] = d
+	}
+	return rpc.Protocol{Name: p.Name, Methods: methods, WrapError: p.WrapError}
+}

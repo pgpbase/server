@@ -1,0 +1,60 @@
+module github.com/pgpbase/server
+
+go 1.26.0
+
+require (
+	github.com/keybase/client/go v0.0.0-20261204234145-59b24b9c83f0
+	github.com/keybase/go-codec v0.0.0-20180928230036-164397562123
+	github.com/keybase/go-framed-msgpack-rpc v0.0.0-20261029165458-28d582529aa7
+	github.com/stellar/go v0.0.0-20221209134558-b4ba6f8e67f2
+	golang.org/x/crypto v0.58.0
+)
+
+require (
+	github.com/PuerkitoBio/goquery v1.12.0 // indirect
+	github.com/andybalholm/cascadia v1.3.3 // indirect
+	github.com/blang/semver/v4 v4.0.0 // indirect
+	github.com/btcsuite/btcd/btcutil v1.2.0 // indirect
+	github.com/buger/jsonparser v1.1.1 // indirect
+	github.com/coreos/go-systemd v0.0.0-20190620071333-e64a0ec8b42a // indirect
+	github.com/coreos/pkg v0.0.0-20180928190104-399ea9e2e55f // indirect
+	github.com/davecgh/go-spew v1.1.1 // indirect
+	github.com/dustin/go-humanize v1.0.1 // indirect
+	github.com/go-errors/errors v1.4.2 // indirect
+	github.com/golang/groupcache v0.0.0-20241129210726-2c02b8208cf8 // indirect
+	github.com/golang/snappy v0.0.4 // indirect
+	github.com/hashicorp/golang-lru v0.5.4 // indirect
+	github.com/keybase/backoff v1.0.1-0.20160517061000-726b63b835ec // indirect
+	github.com/keybase/clockwork v0.1.1-0.20161209210251-976f45f4a979 // indirect
+	github.com/keybase/dbus v0.0.0-20220506165403-5aa21ea2c23a // indirect
+	github.com/keybase/go-crypto v0.0.0-20261026170941-0bdff31fd453 // indirect
+	github.com/keybase/go-jsonw v0.0.0-20200325173637-df90f282c233 // indirect
+	github.com/keybase/go-keychain v0.0.2-0.20260909174218-60d38a4413e3 // indirect
+	github.com/keybase/go-logging v0.0.0-20260909170031-52d5b05a21de // indirect
+	github.com/keybase/go-merkle-tree v0.0.0-20260909170101-b5943b9f9586 // indirect
+	github.com/keybase/go-triplesec v0.0.0-20260909170152-be7629d2f461 // indirect
+	github.com/keybase/go-winio v0.4.12-0.20181031203417-0903bf878a72 // indirect
+	github.com/keybase/msgpackzip v0.0.0-20260909174327-47c0c65d548a // indirect
+	github.com/keybase/saltpack v0.0.0-20260909171118-5bef7952e563 // indirect
+	github.com/mattn/go-isatty v0.0.20 // indirect
+	github.com/miekg/dns v1.1.69 // indirect
+	github.com/pkg/errors v0.9.1 // indirect
+	github.com/pkg/xattr v0.2.2 // indirect
+	github.com/pmezard/go-difflib v1.0.0 // indirect
+	github.com/stellar/go-xdr v0.0.0-20211103144802-8017fc4bdfee // indirect
+	github.com/stretchr/testify v1.11.1 // indirect
+	github.com/syndtr/goleveldb v1.0.0 // indirect
+	go.uber.org/mock v0.6.0 // indirect
+	golang.org/x/mod v0.41.0 // indirect
+	golang.org/x/net v0.62.0 // indirect
+	golang.org/x/sync v0.24.0 // indirect
+	golang.org/x/sys v0.49.0 // indirect
+	golang.org/x/time v0.14.0 // indirect
+	golang.org/x/tools v0.51.0 // indirect
+	gopkg.in/yaml.v3 v3.0.1 // indirect
+	stathat.com/c/ramcache v1.0.0 // indirect
+)
+
+// Match the client module's goleveldb fork — upstream v1.0.0 dropped fields
+// (DBStats.MemCompactionActive/TableCompactionActive) that client/go/libkb uses.
+replace github.com/syndtr/goleveldb => github.com/keybase/goleveldb v1.0.1-0.20261123171720-74b2471cb276

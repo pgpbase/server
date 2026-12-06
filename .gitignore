@@ -1,0 +1,34 @@
+# Go build artifacts
+/bin/
+*.test
+*.out
+/cmd/*/api
+/cmd/*/kbfs
+/cmd/*/chat
+# `go build ./cmd/api` from the repo root drops the binary here:
+/api
+/kbfs
+/chat
+/integration-test
+/openapi-extract
+/keybase
+
+# TLS material
+*.pem
+*.key
+*.crt
+!testdata/**/*.pem
+
+# Runtime directories produced by `make run` / scripts/run-all.sh
+/logs/
+/state/
+/tls/
+
+# Editor and OS junk
+.idea/
+.vscode/
+.DS_Store
+*~
+
+# scripts/kb-client.sh per-profile KEYBASE_HOMEs (keys, sessions)
+/clients/
