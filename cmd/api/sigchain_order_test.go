@@ -251,8 +251,7 @@ func TestSeededUserOrdering(t *testing.T) {
 	sc := NewSigchainStore()
 	useGlobalStores(t, users, sc)
 	alice, _ := users.ByUsername("alice")
-	k := newTestSigKey(81)
-	_ = users.AddDevice("alice", &Device{DeviceID: "81818181818181818181818181818118", Name: "ord", Type: "desktop", SigningKID: k.kid})
+	k := seededEldestKey("alice")
 	tail, err := hex.DecodeString(userChainTailHex(alice.Username, alice.UID))
 	if err != nil || len(tail) == 0 {
 		t.Fatalf("bootstrap tail: %v", err)
@@ -283,7 +282,16 @@ func TestSeededUserOrdering(t *testing.T) {
 	v2 := func(seqno int, prev []byte) (string, string) {
 		raw, _ := json.Marshal(at(map[string]any{"body": map[string]any{"type": "cryptocurrency", "version": 2,
 			"key": map[string]any{"uid": alice.UID, "kid": k.kid}}}, seqno, prev))
-		return k.signV2(t, string(raw), v2TypeCryptocurrency, seqno, prev), string(raw)
+		// A user link's outer link has seq_type 1 (public).
+		outer, err := msgpackEncode(outerLinkV2Partial2{Version: 2, Seqno: int64(seqno), Prev: prev, Curr: sha(raw), LinkType: v2TypeCryptocurrency, SeqType: 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		sig, _, err := k.priv.SignToStringV0(outer, k.pub)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return sig, string(raw)
 	}
 	if code := sigPost(v2(5, tail)); code != SCSigOldSeqno {
 		t.Fatalf("sig/post fork at seqno 5: code %d, want %d", code, SCSigOldSeqno)

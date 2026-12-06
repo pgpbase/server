@@ -39,8 +39,8 @@ func (m *mdServer) mdFolderID(arg keybase1.PutMetadataArg) string {
 }
 
 // mdServer implements the generated keybase1.MetadataInterface against an
-// in-memory MDStore. Like the BlockServer, this is a v1 implementation:
-// auth is stubbed and the merkle methods return canned roots. KBFS v1 folds the
+// in-memory MDStore. The merkle methods serve the KBFS merkle trees
+// (merkle.go). KBFS v1 folds the
 // TLF crypt-key server into the metadata server, so the per-device key-half RPCs
 // (putKeys/getKey/deleteKey) are backed by a real KeyHalfStore.
 type mdServer struct {
@@ -51,6 +51,7 @@ type mdServer struct {
 	subID  int          // this connection's broker subscriber id (0 when broker is nil)
 	auth   *authSession // per connection; nil in unit tests (auth accepted)
 	acl    *folderACL   // per-folder access checks; nil without -api-url (none)
+	merkle *merkleTrees // KBFS merkle trees; nil in unit tests (merkle RPCs fail)
 }
 
 // callerUID is the connection's authenticated uid, "" before authentication.
@@ -470,38 +471,7 @@ func (m *mdServer) StartImplicitTeamMigration(_ context.Context, folderID string
 	return nil
 }
 
-// Merkle tree — stubbed to constant roots. Real KBFS serves these from a
-// signed merkle tree maintained by the auditor service; the emulator just
-// returns plausible-looking data.
-
-var emulatorMerkleRoot = keybase1.MerkleRoot{
-	Version: 1,
-	Root:    []byte("emulator-merkle-root-placeholder"),
-}
-
-func (m *mdServer) GetMerkleRoot(_ context.Context, _ keybase1.GetMerkleRootArg) (keybase1.MerkleRoot, error) {
-	return emulatorMerkleRoot, nil
-}
-
-func (m *mdServer) GetMerkleRootLatest(_ context.Context, _ keybase1.MerkleTreeID) (keybase1.MerkleRoot, error) {
-	return emulatorMerkleRoot, nil
-}
-
-func (m *mdServer) GetMerkleRootSince(_ context.Context, _ keybase1.GetMerkleRootSinceArg) (keybase1.MerkleRoot, error) {
-	return emulatorMerkleRoot, nil
-}
-
-func (m *mdServer) GetMerkleNode(_ context.Context, hash string) ([]byte, error) {
-	return []byte("emulator-merkle-node:" + hash), nil
-}
-
-func (m *mdServer) FindNextMD(_ context.Context, arg keybase1.FindNextMDArg) (keybase1.FindNextMDResponse, error) {
-	return keybase1.FindNextMDResponse{
-		KbfsRoot:    emulatorMerkleRoot,
-		MerkleNodes: nil,
-		RootSeqno:   arg.Seqno,
-	}, nil
-}
+// Merkle tree RPCs: merkle.go.
 
 // Test-only helpers — no-ops in the emulator.
 

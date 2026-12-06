@@ -153,16 +153,22 @@ func storedLinkID(l *SigchainLink) []byte {
 type chainBase struct {
 	Seqno  int    // number of synthesized links (0 for self-chain users)
 	TailID []byte // link ID of the last synthesized link; nil if unknown
+	// User is what the user chain player needs to replay the chain
+	// (user_player.go); nil skips the replay.
+	User *userReplayInfo
 }
 
 // userChainBase returns the synthesized prefix of u's chain: the bootstrap
 // links for a seeded user, nothing for a self-chain user. The bootstrap tail
 // ID is only needed (and only computed) while u has no stored links.
 func userChainBase(u *User, sc *SigchainStore) chainBase {
-	if u == nil || u.SelfChain {
+	if u == nil {
 		return chainBase{}
 	}
-	b := chainBase{Seqno: seededBootstrapLinks}
+	if u.SelfChain {
+		return chainBase{User: userReplayInfoFor(u)}
+	}
+	b := chainBase{Seqno: seededBootstrapLinks, User: userReplayInfoFor(u)}
 	if len(sc.UserLinks(u.UID)) == 0 {
 		if id, err := hex.DecodeString(userChainTailHex(u.Username, u.UID)); err == nil && len(id) > 0 {
 			b.TailID = id
@@ -251,7 +257,12 @@ func (s *SigchainStore) AppendOrdered(batch []orderedLink, userBase chainBase) (
 		}
 		t.seqno++
 	}
-	// Team links must also play on their team's chain state (team_player.go).
+	// User links must replay on the user's key family (user_player.go),
+	// team links on their team's chain state (team_player.go).
+	commitUser, aerr := s.replayUserLinksLocked(batch, appended, userBase.User)
+	if aerr != nil {
+		return nil, aerr
+	}
 	commit, aerr := s.replayTeamLinksLocked(batch, appended)
 	if aerr != nil {
 		return nil, aerr
@@ -262,6 +273,7 @@ func (s *SigchainStore) AppendOrdered(batch []orderedLink, userBase chainBase) (
 		}
 	}
 	commit()
+	commitUser()
 	return appended, nil
 }
 

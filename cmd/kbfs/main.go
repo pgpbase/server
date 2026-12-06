@@ -28,6 +28,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	keybase1 "github.com/keybase/client/go/protocol/keybase1"
@@ -49,6 +50,7 @@ type config struct {
 	stateDir  string
 	blobStore string
 	noTLS     bool
+	merkleInt time.Duration
 }
 
 func parseFlags() config {
@@ -73,6 +75,8 @@ func parseFlags() config {
 		"where block contents go: memory (default; inside block.json), fs (<state-dir>/blobs), fs:<dir>, or s3://bucket[/prefix] "+
 			"(S3_ENDPOINT, S3_REGION, AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY). Blocks go under kbfs/ in it. "+
 			"An existing block.json's contents are moved into it on start.")
+	flag.DurationVar(&c.merkleInt, "merkle-interval", 10*time.Second,
+		"how often KBFS merkle trees of changed folders are rebuilt and committed to the api's main merkle root (-api-url)")
 	flag.BoolVar(&c.noTLS, "no-tls", false,
 		"listen with plain TCP instead of TLS. Required when the daemon connects via fmprpc:// (devel mode).")
 	flag.Parse()
@@ -116,12 +120,14 @@ func main() {
 	mdStore := NewMDStore()
 	keyHalfStore := NewKeyHalfStore()
 	publicStore := NewPublicStore()
+	merkleTrees := newMerkleTrees(mdStore)
 
 	startPersistence(cfg.stateDir, 30*time.Second, map[string]snapshotter{
 		"block.json":     blockStore,
 		"md.json":        mdStore,
 		"keyhalves.json": keyHalfStore,
 		"public.json":    publicStore,
+		"merkle.json":    merkleTrees,
 	})
 
 	// Optional plain-HTTP /__emulator/* admin surface — public-folder
@@ -151,6 +157,9 @@ func main() {
 		}
 		acl = newFolderACL(mdStore, teams)
 		anon = anonReadMethods
+		api := apiMerkleClient{base: strings.TrimRight(cfg.apiURL, "/") + "/__emulator", client: teams.client}
+		merkleTrees.commit = api.commit
+		merkleTrees.teamKey = api.teamKey
 		log.Printf("kbfs: per-folder access checks on (team roles from %s)", cfg.apiURL)
 	} else {
 		log.Printf("kbfs: no -api-url: per-folder access checks are OFF; any authenticated user may read and write any folder")
@@ -164,13 +173,14 @@ func main() {
 
 	logFactory := rpc.NewSimpleLogFactory(nil, nil)
 	ctx := context.Background()
+	go merkleTrees.run(ctx, cfg.merkleInt)
 
 	errs := make(chan error, 2)
 	go func() {
 		errs <- runListener(ctx, "block", cfg.blockAddr, tlsCfg, newBlockProto, logFactory)
 	}()
 	go func() {
-		errs <- runMDListener(ctx, cfg.mdAddr, tlsCfg, mdStore, keyHalfStore, mdBroker, cfg.apiURL, acl, anon, logFactory)
+		errs <- runMDListener(ctx, cfg.mdAddr, tlsCfg, mdStore, keyHalfStore, merkleTrees, mdBroker, cfg.apiURL, acl, anon, logFactory)
 	}()
 	log.Fatalf("kbfs: listener exited: %v", <-errs)
 }
@@ -179,7 +189,7 @@ func main() {
 // push: each connection gets an outgoing MetadataUpdate client registered with
 // the broker, so PutMetadata can call back daemons that RegisterForUpdates.
 // (Block serving uses the shared runListener/serve path.)
-func runMDListener(_ context.Context, addr string, tlsCfg *tls.Config, mdStore *MDStore, keyHalfStore *KeyHalfStore, broker *MDBroker, apiURL string, acl *folderACL, anon map[string]bool, lf rpc.LogFactory) error {
+func runMDListener(_ context.Context, addr string, tlsCfg *tls.Config, mdStore *MDStore, keyHalfStore *KeyHalfStore, trees *merkleTrees, broker *MDBroker, apiURL string, acl *folderACL, anon map[string]bool, lf rpc.LogFactory) error {
 	var ln net.Listener
 	var err error
 	scheme := "tls"
@@ -199,11 +209,11 @@ func runMDListener(_ context.Context, addr string, tlsCfg *tls.Config, mdStore *
 		if err != nil {
 			return fmt.Errorf("md: accept: %w", err)
 		}
-		go serveMD(conn, mdStore, keyHalfStore, broker, apiURL, acl, anon, lf)
+		go serveMD(conn, mdStore, keyHalfStore, trees, broker, apiURL, acl, anon, lf)
 	}
 }
 
-func serveMD(conn net.Conn, mdStore *MDStore, keyHalfStore *KeyHalfStore, broker *MDBroker, apiURL string, acl *folderACL, anon map[string]bool, lf rpc.LogFactory) {
+func serveMD(conn net.Conn, mdStore *MDStore, keyHalfStore *KeyHalfStore, trees *merkleTrees, broker *MDBroker, apiURL string, acl *folderACL, anon map[string]bool, lf rpc.LogFactory) {
 	log.Printf("kbfs/md: new connection from %s", conn.RemoteAddr())
 	xp := rpc.NewTransport(conn, lf, nil, nil, rpc.DefaultMaxFrameLength)
 	srv := rpc.NewServer(xp, nil)
@@ -216,6 +226,7 @@ func serveMD(conn net.Conn, mdStore *MDStore, keyHalfStore *KeyHalfStore, broker
 	handler := newMDServerWithBroker(mdStore, keyHalfStore, broker, subID)
 	handler.auth = newAuthSession(kbfsmd.ServerTokenServer, kbfsmd.ServerTokenExpireIn, apiURL)
 	handler.acl = acl
+	handler.merkle = trees
 	broker.SetReadCheck(subID, handler.checkRead)
 	if err := srv.Register(requireAuth(keybase1.MetadataProtocol(handler), handler.auth, anon)); err != nil {
 		log.Printf("md/register: %v", err)

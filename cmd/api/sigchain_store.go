@@ -83,6 +83,9 @@ type SigchainStore struct {
 	// players caches the replayed team chain state per team_id
 	// (team_player.go); rebuilt lazily from team, never persisted.
 	players map[string]*teamPlayerEntry
+	// userKeys caches the replayed key state per uid (user_player.go);
+	// rebuilt lazily from user, never persisted.
+	userKeys map[string]*userKeyState
 }
 
 // SigchainLink is one accepted chain link. Fields mirror the request body
@@ -119,6 +122,7 @@ func NewSigchainStore() *SigchainStore {
 		implicitTeams: make(map[string]string),
 		explicitTeams: make(map[string]string),
 		players:       make(map[string]*teamPlayerEntry),
+		userKeys:      make(map[string]*userKeyState),
 	}
 }
 
@@ -958,5 +962,6 @@ func (s *SigchainStore) Restore(data []byte) error {
 		s.explicitTeams = make(map[string]string)
 	}
 	s.players = make(map[string]*teamPlayerEntry)
+	s.userKeys = make(map[string]*userKeyState)
 	return nil
 }

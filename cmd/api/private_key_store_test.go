@@ -147,13 +147,13 @@ func TestSigPostProofText(t *testing.T) {
 	useGlobalStores(t, store, sigchain)
 	alice, _ := store.ByUsername("alice")
 	sess := sessions.Mint(alice)
-	k := newTestSigKey(121)
-	_ = store.AddDevice("alice", &Device{DeviceID: "12121212121212121212121212121218", Name: "pt", Type: "desktop", SigningKID: k.kid})
+	k := seededEldestKey("alice")
 	prev, _ := hex.DecodeString(userChainTailHex(alice.Username, alice.UID))
 	seqno := 5
 
 	post := func(linkType string) string {
-		body := at(map[string]any{"body": map[string]any{"type": linkType, "version": 1,
+		bodyType, _, _ := strings.Cut(linkType, ".")
+		body := at(map[string]any{"body": map[string]any{"type": bodyType, "version": 1,
 			"key": map[string]any{"uid": alice.UID, "kid": k.kid}}}, seqno, prev)
 		sig := k.signV1(t, body)
 		form := url.Values{}

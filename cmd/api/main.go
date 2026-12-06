@@ -95,6 +95,7 @@ func main() {
 	teams.Seed()
 	kex := NewKexStore()
 	merkle := NewMerkleSigner(store)
+	activeMerkle.Store(merkle)
 	log.Printf("api: merkle signing KID = %s (add to KEYBASE_MERKLE_KIDS)", merkle.KID())
 	sigchain := NewSigchainStore()
 	activeSigchain.Store(sigchain)

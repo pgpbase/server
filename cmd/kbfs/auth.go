@@ -120,7 +120,8 @@ var openMethods = map[string]bool{
 // unauthenticated and still reads public folders (libkbfs mdserver_remote.go
 // treats NoCurrentSessionError as "logged-out user"). Each handler checks
 // the folder itself, and an unauthenticated caller passes only for public
-// folders; the merkle methods serve no folder data.
+// folders. findNextMD checks the folder too; the other merkle methods
+// serve roots and nodes whose private-folder leaves are encrypted.
 var anonReadMethods = map[string]bool{
 	// keybase.1.metadata
 	"getMetadata": true, "getMetadataByTimestamp": true, "registerForUpdates": true,

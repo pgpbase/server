@@ -76,7 +76,7 @@ type MerkleSigner struct {
 	pub      kbcrypto.NaclSigningKeyPublic
 	priv     kbcrypto.NaclSigningKeyPrivate
 	seqno    int64
-	ctime    int64 // seconds; reset to "now" on first issue so timestamps look fresh
+	ctime    int64 // seconds; the latest minted root's ctime (advanced to now on every mint)
 	users    *UserStore
 	sigchain *SigchainStore // for team chain tails; may be nil if not wired
 
@@ -97,6 +97,9 @@ type MerkleSigner struct {
 	// (`*path.root.Seqno() == start_seqno`).
 	leafJSONHistory map[int64]string
 	leafHashHistory map[int64]string
+	// kbfs is the latest KBFS merkle root of each tree the kbfs server
+	// committed (RecordKBFSRoots); every root minted carries it.
+	kbfs kbfsRoots
 }
 
 // NewMerkleSigner builds the signer from the fixed seed. KID() is the KID
@@ -168,6 +171,14 @@ func (s *MerkleSigner) recordMutationLocked(leafJSON string) (map[string]any, er
 	} else {
 		s.seqno++
 	}
+	// Each minted root carries the time it was minted. Earlier roots keep
+	// their own ctime in rootHistory, so ctimes never go backwards
+	// (libkb/merkle_client.go checks their order), and the latest root stays
+	// recent, which KBFS's merkle-gap fallback (libkbfs md_ops.go
+	// maxAllowedMerkleGap) needs.
+	if now := time.Now().Unix(); now > s.ctime {
+		s.ctime = now
+	}
 
 	leafBytes := []byte(leafJSON)
 	leafHashSum := sha512.Sum512(leafBytes)
@@ -185,6 +196,7 @@ func (s *MerkleSigner) recordMutationLocked(leafJSON string) (map[string]any, er
 	p.Body.Type = "merkle_root"
 	p.Body.Version = 1
 	p.Body.Root = leafHashHex
+	p.Body.Kbfs = s.kbfs
 	p.Ctime = s.ctime
 	p.Tag = "signature"
 
@@ -464,11 +476,7 @@ func (s *MerkleSigner) KID() string {
 // merkle_client.go:373.
 type merkleRootPayload struct {
 	Body struct {
-		Kbfs struct {
-			Private     kbfsHash `json:"private"`
-			Public      kbfsHash `json:"public"`
-			PrivateTeam kbfsHash `json:"privateteam"`
-		} `json:"kbfs"`
+		Kbfs                kbfsRoots      `json:"kbfs"`
 		LegacyUIDRoot       string         `json:"legacy_uid_root"`
 		Prev                string         `json:"prev"`
 		Root                string         `json:"root"`
@@ -489,6 +497,48 @@ type merkleRootPayload struct {
 type kbfsHash struct {
 	Root    string `json:"root"`
 	Version *int64 `json:"version"`
+}
+
+// kbfsRoots is body.kbfs: per KBFS tree the base64 of the msgpack
+// kbfsmd.MerkleRoot (keybase1.KBFSRootHash) and its seqno (libkb
+// VerifyMerkleRootAndKBFS compares the root bytes with what the kbfs
+// server's findNextMD returned).
+type kbfsRoots struct {
+	Private     kbfsHash `json:"private"`
+	Public      kbfsHash `json:"public"`
+	PrivateTeam kbfsHash `json:"privateteam"`
+}
+
+// RecordKBFSRoots mints a main root carrying the KBFS roots given (trees
+// left out keep their previous root) and returns its seqno and hash_meta,
+// which the kbfs server hands the daemon with the KBFS root.
+func (s *MerkleSigner) RecordKBFSRoots(roots map[string]kbfsHash) (int64, string, error) {
+	leafJSON, err := s.LeafNodeForUsers()
+	if err != nil {
+		return 0, "", err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	next := s.kbfs
+	for name, r := range roots {
+		switch name {
+		case "private":
+			next.Private = r
+		case "public":
+			next.Public = r
+		case "privateteam":
+			next.PrivateTeam = r
+		default:
+			return 0, "", fmt.Errorf("unknown KBFS tree %q", name)
+		}
+	}
+	s.kbfs = next
+	env, err := s.recordMutationLocked(leafJSON)
+	if err != nil {
+		return 0, "", err
+	}
+	hm, _ := env["hash_meta"].(string)
+	return s.seqno, hm, nil
 }
 
 // IssueRoot returns the signed merkle root envelope at the current seqno,
@@ -782,6 +832,7 @@ type merkleSnapshot struct {
 	RootEnvelopeHistory map[int64]map[string]any `json:"root_envelope_history"`
 	LeafJSONHistory     map[int64]string         `json:"leaf_json_history"`
 	LeafHashHistory     map[int64]string         `json:"leaf_hash_history"`
+	Kbfs                *kbfsRoots               `json:"kbfs,omitempty"`
 }
 
 // Snapshot serializes the merkle history so it survives server restarts.
@@ -798,6 +849,7 @@ func (s *MerkleSigner) Snapshot() ([]byte, error) {
 		RootEnvelopeHistory: s.rootEnvelopeHistory,
 		LeafJSONHistory:     s.leafJSONHistory,
 		LeafHashHistory:     s.leafHashHistory,
+		Kbfs:                &s.kbfs,
 	}
 	b, err := json.MarshalIndent(snap, "", "  ")
 	if err != nil {
@@ -838,6 +890,9 @@ func (s *MerkleSigner) Restore(data []byte) error {
 		snap.LeafHashHistory = map[int64]string{}
 	}
 	s.leafHashHistory = snap.LeafHashHistory
+	if snap.Kbfs != nil {
+		s.kbfs = *snap.Kbfs
+	}
 	return nil
 }
 

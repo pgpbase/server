@@ -68,13 +68,53 @@ func (k testSigKey) signV2(t *testing.T, inner string, linkType int, seqno int, 
 }
 
 // at stamps a chain position onto a V1 link body (prev null for seqno 1).
+// A user link also gets the fields the daemon always signs and libkb needs
+// to import it (libkb/chain_link.go::unpackPayloadJSON): ctime and
+// expire_in, body.key.username (looked up in the process-wide user store by
+// body.key.uid), and body.key.eldest_kid once the user has an eldest key.
 func at(body map[string]any, seqno int, prev []byte) map[string]any {
 	body["seqno"] = seqno
 	body["prev"] = nil
 	if prev != nil {
 		body["prev"] = hex.EncodeToString(prev)
 	}
+	b, _ := body["body"].(map[string]any)
+	if _, team := b["team"]; b == nil || team {
+		return body
+	}
+	if _, ok := body["ctime"]; !ok {
+		body["ctime"] = 1700000000
+	}
+	if _, ok := body["expire_in"]; !ok {
+		body["expire_in"] = 504576000
+	}
+	key, _ := b["key"].(map[string]any)
+	uid, _ := key["uid"].(string)
+	if us := activeUsers.Load(); us != nil && uid != "" {
+		if u, ok := us.ByUID(uid); ok {
+			if _, ok := key["username"]; !ok {
+				key["username"] = u.Username
+			}
+			eldest := ""
+			if u.SelfChain {
+				eldest, _ = selfChainEldest(selfChainLinks(uid))
+			} else {
+				eldest = UserEldestKID(u.Username)
+			}
+			if _, ok := key["eldest_kid"]; !ok && eldest != "" && b["type"] != "eldest" {
+				key["eldest_kid"] = eldest
+			}
+		}
+	}
 	return body
+}
+
+// seededEldestKey is the bootstrap eldest key of seeded user name: an active
+// sibkey of its chain, as a provisioned device's key would be.
+func seededEldestKey(name string) testSigKey {
+	seed := userEldestSeed(name)
+	priv, pub := pdpkaKeyFromSeed(seed[:])
+	return testSigKey{priv: priv, pub: pub, kid: pub.GetKID().String()}
 }
 
 // linkIDOf is the link ID of a posted link: sha256 of its signed payload.

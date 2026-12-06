@@ -5,13 +5,18 @@ package main
 
 import (
 	"crypto/rand"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"log"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 )
+
+// activeMerkle is the process's merkle signer, for /kbfs_roots.
+var activeMerkle atomic.Pointer[MerkleSigner]
 
 // emulatorAdminMux registers the side-channel /__emulator/* admin endpoints.
 // These are NOT part of the Keybase API surface; they exist so test harnesses
@@ -60,6 +65,7 @@ func emulatorAdminMux(users *UserStore, teams *TeamStore) http.Handler {
 		handleEmulatorReset(w, r, users, teams)
 	})
 	mux.HandleFunc("/team_members", handleTeamMembers)
+	mux.HandleFunc("/kbfs_roots", handleKBFSRoots)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		writeAdminError(w, http.StatusNotFound, "unknown admin endpoint: "+r.URL.Path)
 	})
@@ -649,10 +655,92 @@ func handleTeamMembers(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
+	ptkKID := ""
+	if sc != nil && teamID != "" {
+		ptkKID = teamPTKEncryptionKID(sc, teamID)
+	}
 	writeAdminJSON(w, http.StatusOK, map[string]interface{}{
-		"status":  "ok",
-		"team_id": teamID,
-		"roles":   roles,
+		"status":             "ok",
+		"team_id":            teamID,
+		"roles":              roles,
+		"ptk_encryption_kid": ptkKID,
+	})
+}
+
+// teamPTKEncryptionKID is the encryption KID of the team's newest per-team
+// key (body.team.per_team_key of its links), "" if none. The kbfs server
+// seals team folders' merkle leaves to it, which the daemon opens with the
+// team key (keybase1 TryDecryptWithTeamKey).
+func teamPTKEncryptionKID(sc *SigchainStore, teamID string) string {
+	kid, gen := "", 0
+	for _, link := range sc.TeamLinks(teamID) {
+		if link == nil || link.SigInner == "" {
+			continue
+		}
+		var parsed struct {
+			Body struct {
+				Team struct {
+					PerTeamKey *struct {
+						Generation    int    `json:"generation"`
+						EncryptionKID string `json:"encryption_kid"`
+					} `json:"per_team_key"`
+				} `json:"team"`
+			} `json:"body"`
+		}
+		if json.Unmarshal([]byte(link.SigInner), &parsed) != nil {
+			continue
+		}
+		if k := parsed.Body.Team.PerTeamKey; k != nil && k.EncryptionKID != "" && k.Generation >= gen {
+			kid, gen = k.EncryptionKID, k.Generation
+		}
+	}
+	return kid
+}
+
+// handleKBFSRoots answers POST /__emulator/kbfs_roots: the kbfs server
+// commits its newest KBFS merkle roots, {"private"|"public"|"privateteam":
+// {"root":"<hex msgpack kbfsmd.MerkleRoot>","version":<kbfs seqno>}}, and
+// gets back the seqno and hash_meta of the main merkle root minted to carry
+// them (body.kbfs), which it serves from findNextMD.
+func handleKBFSRoots(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		writeAdminError(w, http.StatusMethodNotAllowed, "POST required")
+		return
+	}
+	m := activeMerkle.Load()
+	if m == nil {
+		writeAdminError(w, http.StatusServiceUnavailable, "no merkle signer")
+		return
+	}
+	var body map[string]struct {
+		Root    string `json:"root"`
+		Version int64  `json:"version"`
+	}
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&body); err != nil {
+		writeAdminError(w, http.StatusBadRequest, "bad json: "+err.Error())
+		return
+	}
+	roots := map[string]kbfsHash{}
+	for name, c := range body {
+		raw, err := hex.DecodeString(c.Root)
+		if err != nil || len(raw) == 0 || c.Version <= 0 {
+			writeAdminError(w, http.StatusBadRequest, "bad root for "+name)
+			return
+		}
+		v := c.Version
+		// keybase1.KBFSRootHash reads base64.
+		roots[name] = kbfsHash{Root: base64.StdEncoding.EncodeToString(raw), Version: &v}
+	}
+	seqno, hashMeta, err := m.RecordKBFSRoots(roots)
+	if err != nil {
+		writeAdminError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	log.Printf("admin: kbfs_roots %d tree(s) -> merkle seqno %d", len(roots), seqno)
+	writeAdminJSON(w, http.StatusOK, map[string]interface{}{
+		"status":    "ok",
+		"seqno":     seqno,
+		"hash_meta": hashMeta,
 	})
 }
 

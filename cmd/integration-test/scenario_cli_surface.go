@@ -6998,7 +6998,7 @@ func probeFollowSummaryFollowingCount(ctx context.Context, apiURL string) error 
 		return fmt.Errorf("lookup bob uid: %w", err)
 	}
 	// follow verifies the posted track/untrack link, so alice needs a key.
-	aSigner, err := newChainSigner(ctx, apiURL, aSess, aUID)
+	aSigner, err := newChainSigner(ctx, apiURL, aSess, aUID, a)
 	if err != nil {
 		return fmt.Errorf("alice chain key: %w", err)
 	}
@@ -8817,7 +8817,7 @@ func probeFollowListFollowersForDisplay(ctx context.Context, apiURL string) erro
 		return fmt.Errorf("lookup bob uid: %w", err)
 	}
 	// follow verifies the posted track/untrack link, so alice needs a key.
-	aSigner, err := newChainSigner(ctx, apiURL, aSess, aUID)
+	aSigner, err := newChainSigner(ctx, apiURL, aSess, aUID, a)
 	if err != nil {
 		return fmt.Errorf("alice chain key: %w", err)
 	}

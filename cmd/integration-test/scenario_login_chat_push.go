@@ -96,6 +96,12 @@ func scenarioLoginChatPush(ctx context.Context, h *harness) error {
 	}
 	log.Print("scenario: KBFS write succeeded")
 
+	// Step 4a: the write lands in a KBFS merkle root committed into the
+	// signed main merkle root (scenario_kbfs_merkle.go).
+	if err := probeKBFSMerkleRoot(ctx, h); err != nil {
+		return fmt.Errorf("KBFS merkle root probe: %w", err)
+	}
+
 	// Step 5: login bob. api-listen needs a logged-in daemon to decrypt the
 	// gregor pushes it receives.
 	if err := tryUserLogin(ctx, h, "bob", h.bobHome); err != nil {

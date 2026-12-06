@@ -112,16 +112,33 @@ func chainRevokedKIDs(uid string) map[string]bool {
 }
 
 // activeKIDs returns the user's currently valid keys: chain keys plus device
-// keys, minus keys revoked on the chain and keys of revoked devices (Status
-// != 0). A deleted user has none. With signingOnly, device encryption KIDs are
-// left out. This is the set authentication trusts; public_keys.all_bundles
-// keeps every key ever delegated because the daemon needs revoked keys to
-// replay older chain links (libkb/keyfamily.go).
+// keys, minus chain keys that are no longer active and keys of revoked devices
+// (Status != 0, the legacy key/revoke). A deleted user has none. With
+// signingOnly, device encryption KIDs are left out. This is the set
+// authentication trusts; public_keys.all_bundles keeps every key ever
+// delegated because the daemon needs revoked keys to replay older chain links
+// (libkb/keyfamily.go).
+//
+// Which chain keys are active comes from the user's chain as libkb replays
+// it (user_player.go): the active sibkeys and subkeys of the current
+// subchain, so keys revoked by kid or by sig id, and keys of a subchain an
+// eldest re-key replaced, are not. A chain that has no eldest key yet (or
+// does not replay) falls back to the revoke sections of its links.
 func activeKIDs(u *User, signingOnly bool) []string {
 	if u == nil || u.Deleted {
 		return []string{}
 	}
-	revoked := chainRevokedKIDs(u.UID)
+	var revoked map[string]bool
+	if st := userKeyStateFor(u); st != nil {
+		revoked = map[string]bool{}
+		for k := range st.known {
+			if !st.active[k] {
+				revoked[k] = true
+			}
+		}
+	} else {
+		revoked = chainRevokedKIDs(u.UID)
+	}
 	for _, d := range u.Devices {
 		if d.Status != 0 {
 			if d.SigningKID != "" {

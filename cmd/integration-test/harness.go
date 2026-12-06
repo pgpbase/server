@@ -140,6 +140,8 @@ func (h *harness) startEmulators(ctx context.Context) error {
 		"-state-dir", kbfsState,
 		// Session auth also checks the signing key belongs to the user.
 		"-api-url", "http://localhost:" + portAPI,
+		// Commit KBFS merkle roots quickly so Step 4a need not wait.
+		"-merkle-interval", "1s",
 	}, blobArgs...)...); err != nil {
 		return err
 	}

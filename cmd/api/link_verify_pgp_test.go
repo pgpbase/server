@@ -131,9 +131,7 @@ func TestSingleLinkEndpointsVerifyNaclSigs(t *testing.T) {
 	useGlobalStores(t, users, sc)
 	alice, _ := users.ByUsername("alice")
 	bob, _ := users.ByUsername("bob")
-	aKey, bKey, stranger := newTestSigKey(91), newTestSigKey(92), newTestSigKey(93)
-	_ = users.AddDevice("alice", &Device{DeviceID: "91919191919191919191919191919118", Name: "a", Type: "desktop", SigningKID: aKey.kid})
-	_ = users.AddDevice("bob", &Device{DeviceID: "92929292929292929292929292929218", Name: "b", Type: "desktop", SigningKID: bKey.kid})
+	aKey, bKey, stranger := seededEldestKey("alice"), seededEldestKey("bob"), newTestSigKey(93)
 	aSess := sessions.Mint(alice).Token
 	tail, _ := hex.DecodeString(userChainTailHex(alice.Username, alice.UID))
 
@@ -319,13 +317,16 @@ func TestPGPSignedLinks(t *testing.T) {
 	if code := sigPost(sess, pk.sign(t, outer), strings.Replace(inner, `"version":2`, `"version":2,"x":1`, 1)); code != SCKeyBadSig {
 		t.Fatalf("V2 PGP link with a tampered sig_inner: code %d, want %d", code, SCKeyBadSig)
 	}
-	if code := sigPost(sess, pk.sign(t, outer), inner); code != SCOk {
-		t.Fatalf("PGP-signed V2 link: code %d", code)
+	// libkb imports PGP sigs only on V1 links (chain_link_parse_2.go::
+	// ImportLinkFromServer), so the daemon could not load a chain with
+	// this link: refused.
+	if code := sigPost(sess, pk.sign(t, outer), inner); code != SCInputError {
+		t.Fatalf("PGP-signed V2 link: code %d, want %d", code, SCInputError)
 	}
 
 	// A NaCl link chains on top of the PGP one.
 	if code := postForm(t, handleFollow, users, sessions, sc, sess, url.Values{"type": {"track"}, "uid": {other.UID},
-		"sig": {dKey.signV1(t, v1Body("track", u.UID, dKey.kid, map[string]any{"track": map[string]any{"id": other.UID}}, 4, sha(outer)))}}); code != SCOk {
+		"sig": {dKey.signV1(t, v1Body("track", u.UID, dKey.kid, map[string]any{"track": map[string]any{"id": other.UID}}, 3, sha(v1)))}}); code != SCOk {
 		t.Fatalf("NaCl link after the PGP link: code %d", code)
 	}
 

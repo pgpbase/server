@@ -25,19 +25,21 @@ type chainSigner struct {
 	ctx          context.Context
 	apiURL, sess string
 	uid, kid     string
+	username     string
 	priv         kbcrypto.NaclSigningKeyPrivate
 	pub          kbcrypto.NaclSigningKeyPublic
 	seqno        int
 	prev         []byte
 }
 
-// newChainSigner generates a key and posts it as uid's eldest key.
-func newChainSigner(ctx context.Context, apiURL, sess, uid string) (*chainSigner, error) {
+// newChainSigner generates a key and posts it as the eldest key of uid, whose
+// username is username.
+func newChainSigner(ctx context.Context, apiURL, sess, uid, username string) (*chainSigner, error) {
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		return nil, err
 	}
-	c := &chainSigner{ctx: ctx, apiURL: apiURL, sess: sess, uid: uid}
+	c := &chainSigner{ctx: ctx, apiURL: apiURL, sess: sess, uid: uid, username: username}
 	copy(c.priv[:], priv)
 	copy(c.pub[:], pub)
 	c.kid = c.pub.GetKID().String()
@@ -53,13 +55,19 @@ func newChainSigner(ctx context.Context, apiURL, sess, uid string) (*chainSigner
 	return c, nil
 }
 
-// sign signs the next V1 link of type typ with extra body sections.
+// sign signs the next V1 link of type typ with extra body sections. The
+// server replays the chain with libkb, so the link carries what libkb/kbsig.go
+// signs: the username, expire_in, and the eldest KID after the eldest link.
 func (c *chainSigner) sign(typ string, extra map[string]any) (string, error) {
-	body := map[string]any{"type": typ, "version": 1, "key": map[string]any{"uid": c.uid, "kid": c.kid}}
+	key := map[string]any{"uid": c.uid, "username": c.username, "kid": c.kid}
+	if typ != "eldest" {
+		key["eldest_kid"] = c.kid
+	}
+	body := map[string]any{"type": typ, "version": 1, "key": key}
 	for k, v := range extra {
 		body[k] = v
 	}
-	link := map[string]any{"body": body, "ctime": time.Now().Unix(), "tag": "signature",
+	link := map[string]any{"body": body, "ctime": time.Now().Unix(), "expire_in": 504576000, "tag": "signature",
 		"seqno": c.seqno + 1, "prev": nil}
 	if c.prev != nil {
 		link["prev"] = hex.EncodeToString(c.prev)

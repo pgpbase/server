@@ -64,7 +64,7 @@ The upstream client expects them on different ports (it dials `bserver.*` and `m
 | `pruneBranch` | Forgets the calling device's unmerged branch (as upstream's in-memory md server does) |
 | `getFoldersForRekey`, `startImplicitTeamMigration` | No-ops with logging |
 | `ping`, `ping2` | Liveness, returns server timestamp |
-| `getMerkleRoot*`, `getMerkleNode`, `findNextMD` | Canned merkle root (real merkle tree is out of scope) |
+| `getMerkleRoot*`, `getMerkleNode`, `findNextMD` | KBFS merkle trees (`merkle.go`): per tree (public, private, team) TLF ID → head revision leaf, built with upstream go-merkle-tree; private and team leaves encrypted to the folder's TLF key or the team's key; roots committed into the api's signed main merkle root; `findNextMD` returns the second root after a main root with its node path |
 | `setImplicitTeamModeForTest`, `forceMerkleBuildForTest` | No-ops |
 
 ## Build & Run
@@ -84,7 +84,7 @@ With `-api-url` (as `run-all.sh` starts it), every block and metadata call is ch
 
 ## Not implemented
 
-- **Merkle tree.** The MD server returns a canned merkle root for every query.
+- **Parts of the merkle tree.** Trees are rebuilt from the folder heads every `-merkle-interval` (10s) after a change and every 6 hours regardless, and the last 256 roots per tree are kept (`merkle.json`); `findNextMD` past them answers "no root yet", which the daemon accepts by checking the latest roots' times instead. Roots are committed into the main merkle root only with `-api-url`, and team-keyed leaves need it too (the team's key comes from the api), else those folders are left out. The main merkle root's `ctime` is the api's first-boot time, so the daemon's fallback time check (latest roots within 4 days) fails on an api older than that.
 - **Quota enforcement.** Every quota query returns generous defaults.
 - **Parts of MD validation.** With `-api-url`, `putMetadata` checks signatures (`IsValidAndSigned`, `IsLastModifiedBy`) and revision chaining (`CheckValidSuccessorForServer`, returning the conflict errors the daemon resolves), and keeps unmerged branches apart (`mdvalidate.go`, `mdstore.go`). Not checked: a put's lock context, that a copied writer signature belongs to the writer, and handle changes between revisions. Pruned branches are kept, as upstream does. Without `-api-url` nothing is checked.
 

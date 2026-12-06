@@ -15,8 +15,10 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/keybase/client/go/kbcrypto"
@@ -1058,6 +1060,15 @@ func publicKeysFor(u *User) map[string]interface{} {
 			}
 		}
 	}
+	// PGP keys go in as their armored public keys, which is what
+	// libkb.ParseKeyFamily needs to verify links they signed or the reverse
+	// signature of the link delegating them (a PGP KID does not parse).
+	for _, b := range callerPGPBundles(activeSigchain.Load(), u) {
+		if !inBundles[b] {
+			bundles = append(bundles, b)
+			inBundles[b] = true
+		}
+	}
 	out := map[string]interface{}{
 		"primary_kid": eldest,
 		"all_bundles": bundles,
@@ -1709,6 +1720,46 @@ func bootstrapChainV1(username, uid string) []interface{} {
 	return sigs
 }
 
+// sigGetEntry renders a stored user link as an entry of sig/get's sigs array
+// at seqno, the shape libkb/chain_link_parse_2.go::ImportLinkFromServer reads.
+// The user chain player (user_player.go) replays the same entries.
+func sigGetEntry(link *SigchainLink, seqno int) map[string]interface{} {
+	// key/multi V1 posts omit "version"; the daemon's
+	// ImportLinkFromServer rejects sig_version 0 ("cannot read
+	// signature version from server").
+	sigVersion := link.Version
+	if sigVersion == 0 {
+		sigVersion = 1
+	}
+	entry := map[string]interface{}{
+		"sig":          link.Sig,
+		"signing_kid":  link.SigningKID,
+		"type":         link.Type,
+		"seq_type":     link.SeqType,
+		"sig_inner":    link.SigInner,
+		"version":      sigVersion,
+		"sig_version":  sigVersion,
+		"seqno":        seqno,
+		"payload_json": link.SigInner,
+	}
+	if link.Version >= 2 {
+		if si2, _, err := ReplayV2Link(link); err == nil {
+			entry["si2"] = si2
+		}
+	} else if isPGPSig(link.Sig) {
+		// A PGP sig carries no KID; importLinkFromServerPGP reads the
+		// signer's from the entry.
+		entry["kid"] = link.SigningKID
+	} else if raw, err := extractNaclSigFromPacket(link.Sig); err == nil && raw != ([64]byte{}) {
+		// V1 NaCl import (chain_link_parse_2.go::importLinkFromServerV1NaCl)
+		// wants the imploded form: si1 = base64 raw ed25519 sig over
+		// payload_json, plus the signing kid.
+		entry["si1"] = base64.StdEncoding.EncodeToString(raw[:])
+		entry["kid"] = link.SigningKID
+	}
+	return entry
+}
+
 func handleSigGet(w http.ResponseWriter, r *http.Request, users *UserStore, _ *Sessions, sigchain *SigchainStore) {
 	uid := r.URL.Query().Get("uid")
 	low := r.URL.Query().Get("low")
@@ -1773,35 +1824,7 @@ func handleSigGet(w http.ResponseWriter, r *http.Request, users *UserStore, _ *S
 			if selfChain && i+1 <= lowSeqno {
 				continue // daemon already has these (sig/get?low=N)
 			}
-			// key/multi V1 posts omit "version"; the daemon's
-			// ImportLinkFromServer rejects sig_version 0 ("cannot read
-			// signature version from server").
-			sigVersion := link.Version
-			if sigVersion == 0 {
-				sigVersion = 1
-			}
-			entry := map[string]interface{}{
-				"sig":          link.Sig,
-				"signing_kid":  link.SigningKID,
-				"type":         link.Type,
-				"seq_type":     link.SeqType,
-				"sig_inner":    link.SigInner,
-				"version":      sigVersion,
-				"sig_version":  sigVersion,
-				"seqno":        baseSeqno + i + 1,
-				"payload_json": link.SigInner,
-			}
-			if link.Version >= 2 {
-				if si2, _, err := ReplayV2Link(link); err == nil {
-					entry["si2"] = si2
-				}
-			} else if raw, err := extractNaclSigFromPacket(link.Sig); err == nil && raw != ([64]byte{}) {
-				// V1 NaCl import (chain_link_parse_2.go::importLinkFromServerV1NaCl)
-				// wants the imploded form: si1 = base64 raw ed25519 sig over
-				// payload_json, plus the signing kid.
-				entry["si1"] = base64.StdEncoding.EncodeToString(raw[:])
-				entry["kid"] = link.SigningKID
-			}
+			entry := sigGetEntry(link, baseSeqno+i+1)
 			sigs = append(sigs, entry)
 		}
 	}
@@ -2193,29 +2216,50 @@ func sessionUserDeleted(sess *Session) bool {
 // userChainKIDs is the user's eldest KID and the keys their chain holds, in
 // order. Device keys recorded outside the chain (u.Devices) come on top.
 func userChainKIDs(u *User) (string, []string) {
-	var eldest string
-	var bundles []string
+	return userChainKIDsFrom(u, selfChainLinks(u.UID))
+}
+
+// userChainKIDsFrom is userChainKIDs for the user's stored links links: a
+// self-chain user's keys are the ones its links delegated; a seeded user's
+// are the bootstrap keys followed by the ones its stored links delegated.
+func userChainKIDsFrom(u *User, links []*SigchainLink) (string, []string) {
 	if u.SelfChain {
 		// Daemon-created user: only the keys its own chain delegated.
-		links := selfChainLinks(u.UID)
-		eldest, _ = selfChainEldest(links)
-		bundles = selfChainKIDs(links)
-	} else {
-		eldest = UserEldestKID(u.Username)
-		bundles = make([]string, 0, 2+len(u.Devices)*2)
-		bundles = append(bundles, eldest)
-		// The integration test's paper-key KID must be in the key family so the
-		// daemon accepts the sibkey link delegating it. Computed deterministically
-		// via the same scrypt+derivation the daemon uses.
-		if _, paperKID, err := PaperKeyPrivateAndKID(IntegrationPaperKeyPhrase); err == nil {
-			bundles = append(bundles, paperKID)
-		}
-		if _, _, paperDHKID, err := PaperKeyDHPrivateAndKID(IntegrationPaperKeyPhrase); err == nil {
-			bundles = append(bundles, paperDHKID)
+		eldest, _ := selfChainEldest(links)
+		return eldest, selfChainKIDs(links)
+	}
+	eldest, bundles := seededBootstrapKIDs(u.Username)
+	for _, k := range selfChainKIDs(links) {
+		if !slices.Contains(bundles, k) {
+			bundles = append(bundles, k)
 		}
 	}
 	return eldest, bundles
 }
+
+// seededBootstrapKIDs is the eldest KID of a seeded user and the keys its
+// synthesized bootstrap links delegate: the eldest key, and the integration
+// paper key's signing and encryption keys (the daemon must find the paper key
+// in the key family to accept the sibkey link delegating it), derived the way
+// the daemon derives them.
+func seededBootstrapKIDs(username string) (string, []string) {
+	eldest := UserEldestKID(username)
+	return eldest, append([]string{eldest}, integrationPaperKIDs()...)
+}
+
+// integrationPaperKIDs is the integration paper key's signing and encryption
+// KIDs, derived once (the derivation runs scrypt, and activeKIDs needs them
+// on every authenticated request of a seeded user).
+var integrationPaperKIDs = sync.OnceValue(func() []string {
+	var out []string
+	if _, paperKID, err := PaperKeyPrivateAndKID(IntegrationPaperKeyPhrase); err == nil {
+		out = append(out, paperKID)
+	}
+	if _, _, paperDHKID, err := PaperKeyDHPrivateAndKID(IntegrationPaperKeyPhrase); err == nil {
+		out = append(out, paperDHKID)
+	}
+	return out
+})
 
 // userSigningKIDs lists every key that may currently sign for u: active
 // chain keys plus signing keys of non-revoked devices (see activeKIDs).
